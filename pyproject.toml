@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verity-ripper"
+version = "1.1.0"
+description = "Secure, verified CD ripping for Linux (Test & Copy, AccurateRip, MusicBrainz, FLAC/WAV)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = ["PyQt6>=6.4", "mutagen>=1.45", "numpy>=1.22"]
+
+[project.optional-dependencies]
+discid = ["discid>=1.2"]
+test = ["pytest"]
+
+[project.scripts]
+verity = "verity.cli:main"
+
+[tool.setuptools]
+packages = ["verity"]

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Verity
+GenericName=Secure CD Ripper
+Comment=Rip audio CDs accurately to FLAC or WAV with AccurateRip verification
+Exec=verity
+Icon=media-optical-audio
+Terminal=false
+Categories=AudioVideo;Audio;DiscBurning;Qt;
+Keywords=cd;rip;ripper;flac;wav;accuraterip;eac;musicbrainz;
+MimeType=x-content/audio-cdda;
+StartupWMClass=verity
