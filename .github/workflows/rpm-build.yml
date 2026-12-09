@@ -22,7 +22,9 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf -y builddep out/*.src.rpm
-          rpmbuild -br out/*.src.rpm --define "_topdir $PWD/rb" || true
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+          rpmbuild -br packaging/verity.spec --define "_topdir $PWD/rb" \
+            --define "_sourcedir $PWD/out" --define "pkg_version $version" || true
           dnf -y builddep rb/SRPMS/*.buildreqs.nosrc.rpm
 
       - name: Build RPM (runs tests)
