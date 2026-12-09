@@ -28,25 +28,6 @@ AccurateRip result plus rip CRC.
 
 ## Install (Fedora)
 
-### Recommended: from Copr (updates with the rest of Fedora)
-
-```bash
-sudo dnf copr enable anotherwildo/apps
-sudo dnf install verity
-```
-
-After that, new versions arrive with your normal `sudo dnf upgrade` or in Discover.
-
-If you installed Verity earlier with `install.sh`, remove that copy first so it doesn't
-shadow the packaged one:
-
-```bash
-pip uninstall verity-ripper
-rm -f ~/.local/share/applications/io.github.verity.Verity.desktop
-```
-
-### From source
-
 ```bash
 ./install.sh
 ```
@@ -119,20 +100,5 @@ simulated drive, including bad reads, unrecoverable tracks, offline AccurateRip,
 gap parsing, cue sheets with pre-gaps and index marks, and hidden tracks. A stand-in
 `cdparanoia` script checks the exact command lines Verity runs. Every
 FLAC is decoded and compared with the source audio.
-
-## Publishing a release
-
-1. Bump `version` in `pyproject.toml` and add an entry to `%changelog` in
-   `packaging/verity.spec`.
-2. Commit, then tag and push: `git tag v1.2.0 && git push origin main v1.2.0`.
-
-The **Copr release** workflow checks the tag matches `pyproject.toml` and starts a build in
-the `anotherwildo/apps` Copr project. Fedora users get it on their next `dnf upgrade`.
-The **RPM build** workflow test-builds and installs the package on every push.
-
-One-time setup: create the `apps` project at <https://copr.fedorainfracloud.org> (Fedora
-chroots, e.g. `fedora-45-x86_64` and `fedora-rawhide-x86_64`), copy your API token from
-<https://copr.fedorainfracloud.org/api/> into a repository secret named `COPR_CONFIG`, and
-add a repository variable `COPR_PROJECT` set to `anotherwildo/apps`.
 
 MIT licensed.
