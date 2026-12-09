@@ -1,0 +1,43 @@
+# Test-builds the RPM on Fedora the same way Copr does, then installs it.
+name: RPM build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  rpm:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install tools
+        run: dnf -y install git-core make rpm-build dnf-plugins-core
+
+      - uses: actions/checkout@v4
+
+      - name: Build source RPM
+        run: make -f .copr/Makefile srpm outdir="$PWD/out"
+
+      - name: Install build dependencies
+        run: |
+          dnf -y builddep out/*.src.rpm
+          rpmbuild -br out/*.src.rpm --define "_topdir $PWD/rb" || true
+          dnf -y builddep rb/SRPMS/*.buildreqs.nosrc.rpm
+
+      - name: Build RPM (runs tests)
+        run: rpmbuild --rebuild out/*.src.rpm --define "_topdir $PWD/rb"
+
+      - name: Install and smoke-test
+        run: |
+          dnf -y install rb/RPMS/noarch/*.rpm
+          rpm -qi verity
+          verity --help
+          test -f /usr/share/applications/io.github.verity.Verity.desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verity-rpm
+          path: |
+            out/*.src.rpm
+            rb/RPMS/noarch/*.rpm
