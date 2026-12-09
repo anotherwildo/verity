@@ -23,9 +23,15 @@ jobs:
         run: |
           dnf -y builddep out/*.src.rpm
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
-          rpmbuild -br packaging/verity.spec --define "_topdir $PWD/rb" \
-            --define "_sourcedir $PWD/out" --define "pkg_version $version" || true
-          dnf -y builddep rb/SRPMS/*.buildreqs.nosrc.rpm
+          # Generated build dependencies resolve in rounds (like Copr/mock does).
+          for round in 1 2 3 4 5; do
+            rm -f rb/SRPMS/*.buildreqs.nosrc.rpm
+            if rpmbuild -br packaging/verity.spec --define "_topdir $PWD/rb" \
+                 --define "_sourcedir $PWD/out" --define "pkg_version $version"; then
+              break
+            fi
+            dnf -y builddep rb/SRPMS/*.buildreqs.nosrc.rpm
+          done
 
       - name: Build RPM (runs tests)
         run: rpmbuild --rebuild out/*.src.rpm --define "_topdir $PWD/rb"
