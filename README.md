@@ -26,7 +26,7 @@ Tags written: title, artist, album, album artist, date, genre, track/disc number
 ISRC, label, catalog number, barcode, country, compilation, MusicBrainz IDs, and the
 AccurateRip result plus rip CRC.
 
-## Install (Fedora)
+## Install from the download (Fedora, Debian/Ubuntu or Arch)
 
 ### Recommended: from Copr (updates with the rest of Fedora)
 
@@ -119,6 +119,24 @@ simulated drive, including bad reads, unrecoverable tracks, offline AccurateRip,
 gap parsing, cue sheets with pre-gaps and index marks, and hidden tracks. A stand-in
 `cdparanoia` script checks the exact command lines Verity runs. Every
 FLAC is decoded and compared with the source audio.
+
+## Install on Debian, Ubuntu or Arch
+
+**Debian 13 and Ubuntu 26.04:** add the apt repository once, then install as usual. Updates come with `sudo apt upgrade`.
+
+```bash
+sudo curl -fsSLo /etc/apt/keyrings/wildo-apps.gpg https://anotherwildo.github.io/packages/wildo-apps.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/wildo-apps.sources https://anotherwildo.github.io/packages/wildo-apps.sources
+sudo apt update
+sudo apt install verity-ripper
+```
+
+**Arch Linux:** from the AUR, for example `yay -S verity-ripper`.
+
+(The package is called `verity-ripper`; the command is still `verity`.)
+
+These packages are built from this repository's release tags by
+[anotherwildo/packages](https://github.com/anotherwildo/packages).
 
 ## Publishing a release
 
