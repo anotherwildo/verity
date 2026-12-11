@@ -1,0 +1,331 @@
+"""Rips the chosen titles, checks each file, names and tags it, and writes the log.
+
+Verification for video is different from CD audio.  DVD and Blu-ray sectors carry strong
+error correction, so a read is either exact or it fails; there is no AccurateRip for video.
+Each title is therefore checked by:
+  • read errors   – any read/SCSI/hash error the backend reports marks it Suspicious
+  • AACS hashes   – on Blu-ray, MakeMKV checks every unit against the disc's own content
+                    hash table; Verity records whether that check ran and passed
+  • duration      – the MKV must be as long as the title on the disc
+  • deep check    – optional full decode with FFmpeg, reporting any stream errors
+  • SHA-256       – of the finished file, in the log and in a sha256sum-compatible file
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Callable
+
+from .. import __version__
+from ..config import Config
+from .disc import VideoDisc, VideoTitle
+from .identify import Identity, TitlePlan
+from .makemkv import Cancelled, RipReport
+from .naming import (relative_path, safe, show_folder, tag_mkv, unique_path, write_box_art,
+                     write_nfos)
+
+
+@dataclass
+class TitleResult:
+    title: VideoTitle
+    plan: TitlePlan
+    status: str = "pending"         # ok | suspicious | failed | cancelled
+    path: str = ""
+    sha256: str = ""
+    out_duration: float = 0.0
+    problems: list[str] = field(default_factory=list)
+    report: RipReport | None = None
+    seconds: float = 0.0
+
+    @property
+    def message(self) -> str:
+        return "; ".join(self.problems)
+
+
+@dataclass
+class VideoRipResult:
+    titles: list[TitleResult] = field(default_factory=list)
+    base_dir: str = ""
+    log_path: str = ""
+    checksum_path: str = ""
+    art_files: list[str] = field(default_factory=list)
+    cancelled: bool = False
+
+    @property
+    def all_ok(self) -> bool:
+        return bool(self.titles) and all(t.status == "ok" for t in self.titles)
+
+
+def probe(path: str) -> tuple[float, dict]:
+    """(duration in seconds, {codec_type: count}) from ffprobe."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "format=duration:stream=codec_type", "-of", "json", path],
+                           capture_output=True, text=True, timeout=120)
+        data = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0, {}
+    counts: dict = {}
+    for s in data.get("streams") or []:
+        counts[s.get("codec_type")] = counts.get(s.get("codec_type"), 0) + 1
+    try:
+        dur = float((data.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        dur = 0.0
+    return dur, counts
+
+
+def sha256_file(path: str, progress=lambda f: None, cancel: threading.Event | None = None) -> str:
+    h, total, done = hashlib.sha256(), os.path.getsize(path) or 1, 0
+    with open(path, "rb") as fh:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            chunk = fh.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+            done += len(chunk)
+            progress(done / total)
+    return h.hexdigest()
+
+
+def deep_check(path: str, duration: float, progress=lambda f: None,
+               cancel: threading.Event | None = None) -> list[str]:
+    """Decode every stream; return FFmpeg's error lines (empty = clean)."""
+    proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error",
+                             "-progress", "pipe:1", "-nostats", "-i", path, "-map", "0",
+                             "-f", "null", "-"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, errors="replace")
+    errs: list[str] = []
+    t = threading.Thread(target=lambda: errs.extend(l.strip() for l in proc.stderr if l.strip()),
+                         daemon=True)
+    t.start()
+    try:
+        for line in proc.stdout:
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                raise Cancelled()
+            if line.startswith("out_time_us=") and duration:
+                try:
+                    progress(min(1.0, int(line.split("=")[1]) / 1e6 / duration))
+                except ValueError:
+                    pass
+        proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    t.join(5)
+    return errs
+
+
+def duration_ok(expected: float, actual: float) -> bool:
+    if not expected:
+        return actual > 0
+    return abs(expected - actual) <= max(2.0, expected * 0.005)
+
+
+class VideoRipper:
+    def __init__(self, cfg: Config, disc: VideoDisc, backend, titles: list[VideoTitle],
+                 ident: Identity, out_dir: str, drive_name: str = "",
+                 on_event: Callable[..., None] = lambda kind, **kw: None):
+        self.cfg, self.disc, self.backend = cfg, disc, backend
+        self.titles, self.ident, self.out_dir = titles, ident, out_dir
+        self.drive_name = drive_name
+        self.emit = on_event
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
+        try:
+            self.backend.cancel()
+        except Exception:
+            pass
+
+    def chosen(self) -> list[tuple[VideoTitle, TitlePlan]]:
+        return [(t, self.ident.plans[t.index]) for t in self.titles
+                if self.ident.plans.get(t.index) and self.ident.plans[t.index].kind != "skip"]
+
+    def run(self) -> VideoRipResult:
+        if getattr(self.backend, "blocked", ""):
+            raise RuntimeError(self.backend.blocked)
+        res = VideoRipResult(base_dir=os.path.join(self.out_dir, show_folder(self.ident)))
+        work = os.path.join(self.out_dir, f".verity-tmp-{os.getpid()}")
+        started = datetime.now()
+        self.cover_path = ""
+        if self.ident.cover and self.cfg.video_box_art:
+            os.makedirs(work, exist_ok=True)
+            self.cover_path = os.path.join(
+                work, "cover.png" if "png" in self.ident.cover_mime else "cover.jpg")
+            with open(self.cover_path, "wb") as fh:
+                fh.write(self.ident.cover)
+        try:
+            for title, plan in self.chosen():
+                tr = TitleResult(title, plan)
+                res.titles.append(tr)
+                self.emit("title_start", index=title.index)
+                try:
+                    self._rip_one(tr, work)
+                except Cancelled:
+                    tr.status = "cancelled"
+                    res.cancelled = True
+                    self.emit("title_done", result=tr)
+                    break
+                self.emit("title_done", result=tr)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if any(t.path for t in res.titles):
+            os.makedirs(res.base_dir, exist_ok=True)
+            if self.cfg.video_box_art:
+                res.art_files = write_box_art(self.out_dir, self.ident,
+                                              [t.plan for t in res.titles if t.path])
+            self._write_checksums(res)
+            if self.cfg.write_log:
+                self._write_log(res, started)
+        return res
+
+    def _rip_one(self, tr: TitleResult, work: str) -> None:
+        t0 = time.monotonic()
+        title = tr.title
+
+        def prog(phase):
+            return lambda f: self.emit("progress", index=title.index, phase=phase, fraction=f)
+
+        report = self.backend.rip(self.disc, title, work, prog("ripping"), self._cancel)
+        tr.report = report
+        if self._cancel.is_set():
+            raise Cancelled()
+        tr.problems += report.errors[:10]
+        if report.hash_failures:
+            tr.problems.append(f"{report.hash_failures} AACS hash check failure(s)")
+        if not report.path:
+            tr.status = "failed"
+            tr.seconds = time.monotonic() - t0
+            return
+
+        tr.out_duration, streams = probe(report.path)
+        if not streams.get("video"):
+            tr.problems.append("no video stream in the output")
+        if not duration_ok(title.duration, tr.out_duration):
+            tr.problems.append(f"duration {tr.out_duration:.1f} s, disc says {title.duration:.1f} s")
+        if self.cfg.video_deep_check:
+            errs = deep_check(report.path, tr.out_duration or title.duration, prog("checking"),
+                              self._cancel)
+            if errs:
+                tr.problems.append(f"decode check: {len(errs)} error(s), first: {errs[0]}")
+        dest = unique_path(os.path.join(self.out_dir, relative_path(self.ident, tr.plan,
+                                                                     title.index)))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(report.path, dest)
+        tr.path = dest
+        err = tag_mkv(dest, self.ident, tr.plan,
+                      {"VERITY_SOURCE": f"{self.disc.kind_name} {title.source_file}".strip()},
+                      getattr(self, "cover_path", ""))
+        if err:
+            tr.problems.append(f"tagging: {err}")
+        # hash the finished, tagged file so `sha256sum -c` checks what is actually on disk
+        tr.sha256 = sha256_file(dest, prog("hashing"), self._cancel)
+        if self.cfg.video_write_nfo:
+            write_nfos(self.out_dir, self.ident, tr.plan, dest)
+
+        serious = report.errors or report.hash_failures or not streams.get("video") \
+            or not duration_ok(title.duration, tr.out_duration) \
+            or any(p.startswith("decode check") for p in tr.problems)
+        tr.status = "suspicious" if serious else "ok"
+        tr.seconds = time.monotonic() - t0
+
+    # ------------------------------------------------------------------ outputs
+    def _disc_stem(self) -> str:
+        bits = [self.ident.disc_name or self.disc.label or "disc"]
+        return safe(" ".join(bits))
+
+    def _write_checksums(self, res: VideoRipResult) -> None:
+        path = os.path.join(res.base_dir, f"{self._disc_stem()}.sha256")
+        with open(path, "w", encoding="utf-8") as fh:
+            for t in res.titles:
+                if t.path and t.sha256:
+                    fh.write(f"{t.sha256}  {os.path.relpath(t.path, res.base_dir)}\n")
+        res.checksum_path = path
+
+    def _write_log(self, res: VideoRipResult, started: datetime) -> None:
+        d, i = self.disc, self.ident
+        L = [f"Verity {__version__} video extraction log from {started:%d %B %Y, %H:%M}", "",
+             f"{i.title} ({i.year})" if i.year else i.title, ""]
+        backend_version = ""
+        for t in res.titles:
+            for m in (t.report.messages if t.report else []):
+                if m.startswith("MakeMKV v"):
+                    backend_version = m.split(" started")[0]
+                    break
+        rows = [
+            ("Used drive", self.drive_name or d.device or "(folder backup)"),
+            ("Disc type", d.kind_name),
+            ("Volume label", d.label),
+            ("Disc title", d.disc_title),
+            ("TheDiscDB content hash", d.content_hash),
+            ("Identified from", i.summary()),
+            ("TMDB id", i.tmdb_id),
+            ("Box art", i.cover_source if i.cover and self.cfg.video_box_art else "none"),
+            ("Ripping backend", backend_version or self.backend.name),
+            ("Decode check", "Yes" if self.cfg.video_deep_check else "No"),
+        ]
+        L += [f"{k:<28}: {v}" for k, v in rows if v] + ["", ""]
+        for t in res.titles:
+            r = t.report or RipReport()
+            L.append(f"Title {t.title.index}  ({t.title.source_file}"
+                     + (f", segments {t.title.segment_map}" if t.title.segment_map else "") + ")")
+            L.append("")
+            L.append(f"     Saved as              {os.path.relpath(t.path, self.out_dir) if t.path else '-'}")
+            L.append(f"     Identified as         {t.plan.describe()}  [{t.plan.source or 'manual'}]")
+            L.append(f"     Length on disc        {t.title.duration_str}")
+            if t.out_duration:
+                L.append(f"     Length of file        {t.out_duration:.3f} s")
+            if t.path:
+                L.append(f"     File size             {os.path.getsize(t.path):,} bytes")
+            if self.backend.name == "MakeMKV" and d.kind != "dvd":
+                hc = ("Passed" if r.hash_checked and not r.hash_failures else
+                      f"{r.hash_failures} failure(s)" if r.hash_failures else "Not available")
+                L.append(f"     AACS hash check       {hc}")
+            L.append(f"     Errors                {len(r.errors) or 'None'}")
+            for e in r.errors[:10]:
+                L.append(f"        {e}")
+            if t.sha256:
+                L.append(f"     SHA-256               {t.sha256}")
+            L.append(f"     Status                {t.status.capitalize()}"
+                     + (f" ({t.message})" if t.problems else ""))
+            L.append("")
+        ok = sum(t.status == "ok" for t in res.titles)
+        L += ["", f"{ok} of {len(res.titles)} titles ripped without problems"
+              + (" – cancelled" if res.cancelled else ""), "", "==== End of log ===="]
+        path = os.path.join(res.base_dir, f"{self._disc_stem()}.log")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(L) + "\n")
+        res.log_path = path
+
+
+def pick_backend(cfg: Config, kind: str, require: bool = True):
+    """'auto' prefers MakeMKV when installed, else FFmpeg where it can handle the disc.
+
+    With require=False a backend that can only *read* the disc structure is returned too
+    (its `blocked` attribute says why it can't rip), so titles can still be listed and
+    identified before the user installs what's missing."""
+    from .ffmpeg import FFmpegBackend, unsupported_reason
+    from .makemkv import MakeMKV, makemkv_binary
+    choice = cfg.video_backend
+    if choice == "makemkv" or (choice == "auto" and makemkv_binary()):
+        return MakeMKV(cfg.video_min_length)
+    why = unsupported_reason(kind)
+    if why and choice != "ffmpeg":
+        why += " Install MakeMKV (makemkv.com) to rip this disc."
+    if why and require:
+        raise RuntimeError(why)
+    backend = FFmpegBackend(cfg.video_min_length)
+    backend.blocked = why
+    return backend

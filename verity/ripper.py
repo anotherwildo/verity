@@ -585,19 +585,23 @@ def make_log(res: DiscResult, cfg: Config, reader_name: str) -> str:
     w("")
     w(f"{a.album_artist} / {a.album}")
     w("")
-    w(f"Used drive  : {res.drive.vendor} {res.drive.model} {res.drive.revision}".rstrip()
-      + f"   ({res.drive.device})")
-    w(f"Read engine : {reader_name} (full paranoia, never-skip retries "
-      f"{cfg.never_skip_retries or 'default'})")
-    w(f"Read offset correction           : {res.offset:+d}")
-    w(f"Test & copy                      : {'Yes' if cfg.test_and_copy else 'No'}"
-      f" (max {cfg.max_attempts} passes)")
+    if toc.extra.get("source"):                        # split from a cue sheet image
+        w(f"Source image: {toc.extra['source']}")
+        w("Read engine : cue sheet split (the image's own offset correction is kept)")
+    else:
+        w(f"Used drive  : {res.drive.vendor} {res.drive.model} {res.drive.revision}".rstrip()
+          + f"   ({res.drive.device})")
+        w(f"Read engine : {reader_name} (full paranoia, never-skip retries "
+          f"{cfg.never_skip_retries or 'default'})")
+        w(f"Read offset correction           : {res.offset:+d}")
+        w(f"Test & copy                      : {'Yes' if cfg.test_and_copy else 'No'}"
+          f" (max {cfg.max_attempts} passes)")
     w(f"Output format                    : {cfg.output_format.upper()}"
       + (f" (level {cfg.flac_level}, verified)" if cfg.output_format != "wav" else ""))
     w(f"Metadata source                  : {a.source}"
       + (f" ({a.mb_release_id})" if a.mb_release_id else ""))
     w("")
-    w("TOC of the extracted CD")
+    w("TOC of the extracted CD" if not toc.extra.get("source") else "TOC from the cue sheet")
     w("")
     w("     Track |   Start  |  Length  | Start sector | End sector ")
     w("    ---------------------------------------------------------")
@@ -611,8 +615,11 @@ def make_log(res: DiscResult, cfg: Config, reader_name: str) -> str:
     w(f"AccurateRip ID      : {'-'.join(f'{x:08x}' for x in toc.accuraterip_ids())}")
     if toc.mcn:
         w(f"Media catalog number: {toc.mcn}")
-    w("Gap detection       : " + ("done (cdrdao sub-channel scan), gaps appended to previous track"
-                                   if toc.gaps_detected else "not done"))
+    if toc.extra.get("source"):
+        w("Gaps                : from the cue sheet, appended to the previous track")
+    else:
+        w("Gap detection       : " + ("done (cdrdao sub-channel scan), gaps appended to previous track"
+                                       if toc.gaps_detected else "not done"))
     if toc.has_htoa:
         h = next((t for t in res.tracks if t.track.number == 0), None)
         state = ("extracted" if h and h.files else h.message if h else "not extracted")

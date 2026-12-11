@@ -22,6 +22,79 @@ STATUS_COLORS = {"ok": "#2e9e4f", "suspicious": "#d08a00", "failed": "#c0392b", 
                  "cancelled": "#888888"}
 
 
+# ============================================================ theme
+_SYSTEM_LOOK: dict = {}
+
+
+def apply_theme(app, name: str) -> None:
+    """'system' follows the desktop (KDE's colour scheme); 'light' / 'dark' force one,
+    using Qt's Fusion style so every widget follows the palette."""
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QStyleFactory
+    if not _SYSTEM_LOOK:
+        _SYSTEM_LOOK["style"] = app.style().name()
+        _SYSTEM_LOOK["palette"] = QPalette(app.palette())
+    if name == "system":
+        app.setStyle(QStyleFactory.create(_SYSTEM_LOOK["style"]) or app.style())
+        app.setPalette(_SYSTEM_LOOK["palette"])
+        app.setStyleSheet("")
+        return
+    app.setStyle(QStyleFactory.create("Fusion"))
+    R = QPalette.ColorRole
+    G = QPalette.ColorGroup
+    if name == "dark":
+        colors = {R.Window: "#2b2b2e", R.WindowText: "#e6e6e6", R.Base: "#1f1f22",
+                  R.AlternateBase: "#2a2a2d", R.ToolTipBase: "#3a3a3e", R.ToolTipText: "#f0f0f0",
+                  R.PlaceholderText: "#8a8a8f", R.Text: "#e6e6e6", R.Button: "#36363a",
+                  R.ButtonText: "#e6e6e6", R.BrightText: "#ff6b6b", R.Light: "#4a4a4f",
+                  R.Midlight: "#3e3e43", R.Mid: "#303034", R.Dark: "#18181a", R.Shadow: "#000000",
+                  R.Highlight: "#3d7fd9", R.HighlightedText: "#ffffff", R.Link: "#6aa9ff",
+                  R.LinkVisited: "#b08cff"}
+        disabled = "#77777c"
+    else:
+        colors = {R.Window: "#efefef", R.WindowText: "#1e1e1e", R.Base: "#ffffff",
+                  R.AlternateBase: "#f5f5f5", R.ToolTipBase: "#ffffdc", R.ToolTipText: "#1e1e1e",
+                  R.PlaceholderText: "#8a8a8a", R.Text: "#1e1e1e", R.Button: "#e8e8e8",
+                  R.ButtonText: "#1e1e1e", R.BrightText: "#c0392b", R.Light: "#ffffff",
+                  R.Midlight: "#f0f0f0", R.Mid: "#b8b8b8", R.Dark: "#9a9a9a", R.Shadow: "#505050",
+                  R.Highlight: "#3d7fd9", R.HighlightedText: "#ffffff", R.Link: "#1f63c6",
+                  R.LinkVisited: "#7a3fc6"}
+        disabled = "#a0a0a0"
+    pal = QPalette()
+    for role, c in colors.items():
+        pal.setColor(role, QColor(c))
+    for role in (R.WindowText, R.Text, R.ButtonText):
+        pal.setColor(G.Disabled, role, QColor(disabled))
+    app.setPalette(pal)
+    app.setStyleSheet(_indicator_css(name))
+
+
+def _indicator_css(name: str) -> str:
+    """Fusion draws unticked boxes with almost no outline on dark backgrounds, so give
+    check boxes in lists, tables and forms a clear border and our own tick."""
+    import tempfile
+    border, fill, on = ("#9a9aa0", "#1f1f22", "#3d7fd9") if name == "dark" else \
+                       ("#7a7a7a", "#ffffff", "#3d7fd9")
+    cache = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+                         "verity")
+    try:
+        os.makedirs(cache, exist_ok=True)
+    except OSError:
+        cache = tempfile.gettempdir()
+    tick = os.path.join(cache, "tick.svg")
+    with open(tick, "w", encoding="utf-8") as fh:
+        fh.write('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" '
+                 'viewBox="0 0 14 14"><path d="M3 7.5l2.6 2.6L11 4.6" fill="none" '
+                 'stroke="#ffffff" stroke-width="2" stroke-linecap="round" '
+                 'stroke-linejoin="round"/></svg>')
+    url = tick.replace("\\", "/")
+    return (f"QCheckBox::indicator, QAbstractItemView::indicator {{ width: 13px; height: 13px;"
+            f" border: 1px solid {border}; border-radius: 3px; background: {fill}; }}"
+            f"QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {{"
+            f" background: {on}; border-color: {on}; image: url({url}); }}"
+            f"QCheckBox::indicator:disabled {{ border-color: #606066; }}")
+
+
 # ============================================================ background work
 class Worker(QObject):
     done = pyqtSignal(object)
@@ -152,11 +225,26 @@ class MainWindow(QMainWindow):
         self.ripper = None
         self.last_result = None
         self.gap_detector = None
+        self.image = None                  # album image opened from a cue sheet
         self.rows: list[int] = []          # track number shown on each table row (0 = HTOA)
-        self.setWindowTitle("Verity — Secure CD Ripper")
+        self.setWindowTitle("Verity — Secure Disc Ripper")
         self.resize(1100, 760)
         self._build()
         self.refresh_drives()
+        # CD view in one tab, DVD / Blu-ray / UHD in the other
+        from PyQt6.QtWidgets import QTabWidget
+        from .video_gui import VideoTab
+        cd_view = self.takeCentralWidget()
+        self.tabs = QTabWidget()
+        self.tabs.addTab(cd_view, QIcon.fromTheme("media-optical-audio"), "Audio CD")
+        self.video_tab = VideoTab(self.cfg, self)
+        self.tabs.addTab(self.video_tab, QIcon.fromTheme("media-optical-video",
+                                                         QIcon.fromTheme("media-optical")),
+                         "DVD / Blu-ray")
+        from .tracks_gui import TracksTab
+        self.tracks_tab = TracksTab(self.cfg, self)
+        self.tabs.addTab(self.tracks_tab, QIcon.fromTheme("document-edit"), "Tracks")
+        self.setCentralWidget(self.tabs)
 
     # ------------------------------------------------------------------ layout
     def _build(self):
@@ -171,13 +259,18 @@ class MainWindow(QMainWindow):
         self.btn_refresh.clicked.connect(self.read_disc)
         self.btn_eject = QPushButton(QIcon.fromTheme("media-eject"), "Eject")
         self.btn_eject.clicked.connect(lambda: self.eject(clear=True))
+        self.btn_cue = QPushButton(QIcon.fromTheme("document-open"), "Split cue sheet…")
+        self.btn_cue.setToolTip("Open an album image (FLAC, WAV, APE…) with its .cue file and "
+                                "split it into tagged, verified tracks")
+        self.btn_cue.clicked.connect(self.open_cue)
         self.offset_spin = QSpinBox(); self.offset_spin.setRange(-3000, 3000)
         self.offset_spin.setPrefix("Read offset ")
         self.offset_spin.valueChanged.connect(self.on_offset_changed)
         self.offset_note = QLabel(""); self.offset_note.setStyleSheet("color: gray;")
         self.btn_detect = QPushButton("Detect offset")
         self.btn_detect.clicked.connect(self.detect_offset)
-        for w in (QLabel("Drive"), self.drive_combo, self.btn_refresh, self.btn_eject):
+        for w in (QLabel("Drive"), self.drive_combo, self.btn_refresh, self.btn_eject,
+                  self.btn_cue):
             row.addWidget(w)
         row.addSpacing(16)
         for w in (self.offset_spin, self.btn_detect, self.offset_note):
@@ -276,6 +369,17 @@ class MainWindow(QMainWindow):
         bottom.setStretchFactor(self.out_edit, 1)
         root.addLayout(bottom)
 
+        view = self.menuBar().addMenu("&View")
+        theme_menu = view.addMenu("Theme")
+        from PyQt6.QtGui import QActionGroup
+        group = QActionGroup(self)
+        for key, label in (("system", "Follow system"), ("light", "Light"), ("dark", "Dark")):
+            act = QAction(label, self, checkable=True)
+            act.setChecked(self.cfg.theme == key)
+            act.triggered.connect(lambda _c, k=key: self.set_theme(k))
+            group.addAction(act)
+            theme_menu.addAction(act)
+
         about = QAction("About Verity", self); about.triggered.connect(self.about)
         self.menuBar().addMenu("&Help").addAction(about)
         self.statusBar().showMessage("Ready")
@@ -294,7 +398,7 @@ class MainWindow(QMainWindow):
 
     def set_busy(self, busy: bool, ripping: bool = False):
         for w in (self.btn_refresh, self.btn_lookup, self.btn_detect, self.drive_combo,
-                  self.btn_eject, self.release_combo):
+                  self.btn_eject, self.release_combo, self.btn_cue):
             w.setEnabled(not busy)
         self.btn_rip.setEnabled(not busy or ripping)
         self.btn_rip.setText("Cancel" if ripping else "Rip")
@@ -394,6 +498,7 @@ class MainWindow(QMainWindow):
         d = self.current_drive()
         if not d:
             return
+        self.close_image()
         self.stop_gap_detection()
         self.set_busy(True)
         self.say(f"Reading TOC from {d.device}…")
@@ -478,6 +583,44 @@ class MainWindow(QMainWindow):
                        (f" +{len(t.indexes)} idx" if t.indexes else "")
             self.table.item(r, COL_GAP).setText(text)
 
+    # ------------------------------------------------------------------ cue sheet images
+    def close_image(self):
+        if self.image:
+            self.image.close()
+            self.image = None
+
+    def open_cue(self):
+        from .cuesplit import open_image
+        path, _ = QFileDialog.getOpenFileName(self, "Open cue sheet",
+                                              os.path.expanduser(self.cfg.output_dir),
+                                              "Cue sheets (*.cue)")
+        if not path:
+            return
+        self.stop_gap_detection()
+        self.set_busy(True)
+        self.say(f"Opening {os.path.basename(path)} and decoding its image…")
+        start_worker(self, Worker(open_image, path), self.on_image, self.fail("Open cue sheet"))
+
+    def on_image(self, img):
+        self.set_busy(False)
+        self.close_image()
+        self.image, self.toc = img, img.toc
+        toc = img.toc
+        mins, secs = divmod(int(toc.total_seconds), 60)
+        self.say(f"{os.path.basename(img.image)}: {len(toc.audio_tracks)} tracks, "
+                 f"{mins}:{secs:02d}. Tags from the cue sheet; press Look up to search "
+                 "MusicBrainz too.")
+        if toc.extra.get("toc_note"):
+            self.say(toc.extra["toc_note"])
+        self.candidates = [img.album]
+        self.release_combo.blockSignals(True)
+        self.release_combo.clear()
+        self.release_combo.addItem(f"cue sheet: {img.album.summary()}")
+        self.release_combo.addItem("Manual entry (blank)")
+        self.release_combo.blockSignals(False)
+        self.set_album(img.album)
+        self.offset_note.setText("not used for images")
+
     def lookup(self):
         from .metadata import lookup_all
         if not self.toc:
@@ -492,7 +635,11 @@ class MainWindow(QMainWindow):
         cands, errors = result
         for e in errors:
             self.say(e)
-        self.candidates = cands
+        if self.image:                              # keep the cue sheet's own tags first
+            if self.image.album.cover:
+                for c in cands:
+                    c.cover = c.cover or self.image.album.cover
+            cands = [self.image.album] + cands
         self.release_combo.blockSignals(True)
         self.release_combo.clear()
         for c in cands:
@@ -610,7 +757,7 @@ class MainWindow(QMainWindow):
         if not self.toc:
             QMessageBox.information(self, "Rip", "Insert an audio CD and press Read disc.")
             return
-        if self.offset_note.text().startswith(("unknown", "not in", "lookup failed")):
+        if not self.image and self.offset_note.text().startswith(("unknown", "not in", "lookup failed")):
             r = QMessageBox.question(self, "Read offset",
                                      f"The read offset for this drive isn't confirmed "
                                      f"(currently {self.offset_spin.value():+d}). Rips with a wrong "
@@ -641,16 +788,23 @@ class MainWindow(QMainWindow):
                 self.table.item(r, c).setForeground(self.palette().text())
         try:
             worker = Worker(lambda: self.ripper.run())
-            self.ripper = Ripper(self.cfg, self.toc, album, self.current_drive(),
-                                 self.offset_spin.value(), selected,
-                                 on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw))
+            if self.image:
+                from .cuesplit import split_config
+                self.ripper = Ripper(split_config(self.cfg), self.toc, album, self.image.drive, 0,
+                                     selected, reader=self.image.reader,
+                                     on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw))
+            else:
+                self.ripper = Ripper(self.cfg, self.toc, album, self.current_drive(),
+                                     self.offset_spin.value(), selected,
+                                     on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw))
         except Exception as exc:
             self.ripper = None
             QMessageBox.critical(self, "Rip", str(exc))
             return
         worker.rip_event.connect(self.on_rip_event)
         self.set_busy(True, ripping=True)
-        self.say(f"Ripping {len(selected)} track(s) with offset {self.offset_spin.value():+d}…")
+        self.say(f"Splitting {len(selected)} track(s) from the image…" if self.image else
+                 f"Ripping {len(selected)} track(s) with offset {self.offset_spin.value():+d}…")
         start_worker(self, worker, self.on_rip_done, self.on_rip_failed)
 
     def row_for(self, number):
@@ -715,7 +869,7 @@ class MainWindow(QMainWindow):
             summary += ". Disc not in AccurateRip — Test & Copy CRCs are your verification"
         self.say(summary)
         self.progress.setValue(100)
-        if self.cfg.eject_when_done:
+        if self.cfg.eject_when_done and not self.image:
             self.eject(clear=False)      # keep the results on screen
         box = QMessageBox(QMessageBox.Icon.Information if res.all_ok else QMessageBox.Icon.Warning,
                           "Rip finished", summary + ".", parent=self)
@@ -746,13 +900,23 @@ class MainWindow(QMainWindow):
 
     def about(self):
         QMessageBox.about(self, "About Verity",
-                          f"<b>Verity {__version__}</b><br>Secure CD ripping for Linux.<br><br>"
-                          "cdparanoia for error-correcting reads, Test &amp; Copy CRC checks, "
+                          f"<b>Verity {__version__}</b><br>Secure CD, DVD and Blu-ray ripping for Linux.<br><br>"
+                          "CDs: cdparanoia for error-correcting reads, Test &amp; Copy CRC checks, "
                           "AccurateRip verification, MusicBrainz / GnuDB tagging, "
-                          "Cover Art Archive artwork, FLAC and WAV output.")
+                          "Cover Art Archive artwork, FLAC and WAV output.<br><br>"
+                          "DVD / Blu-ray / UHD: MakeMKV or FFmpeg (with the system's libdvdcss / "
+                          "libaacs) for lossless MKV, TheDiscDB and TMDB identification, "
+                          "Jellyfin naming, AACS hash and duration checks, SHA-256 log.")
+
+    def set_theme(self, name: str):
+        self.cfg.theme = name
+        self.cfg.save()
+        apply_theme(QApplication.instance(), name)
 
     def closeEvent(self, e):
         self.stop_gap_detection()
+        self.video_tab.shutdown()
+        self.close_image()
         if self.ripper:
             self.ripper.cancel()
         self.cfg.output_dir = self.out_edit.text().strip() or self.cfg.output_dir
@@ -767,6 +931,9 @@ def run() -> int:
     app.setApplicationName("Verity")
     app.setDesktopFileName("io.github.verity.Verity")
     app.setWindowIcon(QIcon.fromTheme("media-optical-audio", QIcon.fromTheme("media-optical")))
+    cfg_theme = Config.load().theme
+    if cfg_theme != "system":
+        apply_theme(app, cfg_theme)
     w = MainWindow()
     w.show()
     return app.exec()

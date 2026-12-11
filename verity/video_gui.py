@@ -1,0 +1,760 @@
+"""The "Video disc" tab: DVD, Blu-ray and UHD Blu-ray."""
+from __future__ import annotations
+
+import os
+
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QIcon
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from .config import Config
+from .gui import STATUS_COLORS, Worker, start_worker
+
+(C_RIP, C_TITLE, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_STATUS,
+ C_SHA) = range(11)
+HEADERS = ["", "Title", "Length", "Size", "Source", "Rip as", "Season", "Ep.", "Name",
+           "Status", "SHA-256"]
+AS_KINDS = ["main", "episode", "extra", "skip"]
+AS_LABELS = ["Main feature", "Episode", "Extra", "Skip"]
+BACKENDS = ["auto", "makemkv", "ffmpeg"]
+
+
+class VideoTab(QWidget):
+    def __init__(self, cfg: Config, owner):
+        super().__init__()
+        self.cfg, self.owner = cfg, owner          # owner holds _threads for workers
+        self.drives = []
+        self.disc = None
+        self.backend = None
+        self.titles = []
+        self.candidates = []
+        self.ident = None
+        self.ripper = None
+        self.last_result = None
+        self._build()
+        self.refresh_drives()
+        self.show_capabilities()
+
+    # ------------------------------------------------------------------ layout
+    def _build(self):
+        root = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.drive_combo = QComboBox(); self.drive_combo.setMinimumWidth(300)
+        self.btn_read = QPushButton(QIcon.fromTheme("view-refresh"), "Read disc")
+        self.btn_read.clicked.connect(self.read_disc)
+        self.btn_folder = QPushButton(QIcon.fromTheme("folder-open"), "Open backup…")
+        self.btn_folder.setToolTip("A folder containing VIDEO_TS or BDMV")
+        self.btn_folder.clicked.connect(self.open_folder_backup)
+        self.btn_eject = QPushButton(QIcon.fromTheme("media-eject"), "Eject")
+        self.btn_eject.clicked.connect(self.eject)
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItems(["Backend: automatic", "Backend: MakeMKV", "Backend: FFmpeg"])
+        self.backend_combo.setCurrentIndex(BACKENDS.index(self.cfg.video_backend)
+                                           if self.cfg.video_backend in BACKENDS else 0)
+        self.backend_combo.currentIndexChanged.connect(
+            lambda i: setattr(self.cfg, "video_backend", BACKENDS[i]))
+        for w in (QLabel("Drive"), self.drive_combo, self.btn_read, self.btn_folder,
+                  self.btn_eject, self.backend_combo):
+            row.addWidget(w)
+        row.addStretch()
+        root.addLayout(row)
+        self.caps_label = QLabel(); self.caps_label.setStyleSheet("color: gray;")
+        self.caps_label.setWordWrap(True)
+        root.addWidget(self.caps_label)
+
+        box = QGroupBox("Disc")
+        outer = QHBoxLayout(box)
+        g = QGridLayout()
+        outer.addLayout(g, 1)
+        art_col = QVBoxLayout()
+        self.art_label = QLabel("No box art"); self.art_label.setFixedSize(96, 128)
+        self.art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.art_label.setStyleSheet("border: 1px solid palette(mid); color: gray;")
+        self.art_label.setWordWrap(True)
+        b_art = QPushButton("Load image…"); b_art.clicked.connect(self.load_art)
+        b_art.setToolTip("Use your own scan or picture as the box art")
+        art_col.addWidget(self.art_label); art_col.addWidget(b_art); art_col.addStretch()
+        outer.addLayout(art_col)
+        self.disc_label = QLabel("No disc read yet."); self.disc_label.setWordWrap(True)
+        self.disc_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        g.addWidget(self.disc_label, 0, 0, 1, 8)
+        self.match_combo = QComboBox()
+        self.match_combo.currentIndexChanged.connect(self.on_match_changed)
+        g.addWidget(QLabel("Match"), 1, 0); g.addWidget(self.match_combo, 1, 1, 1, 7)
+        self.f_title = QLineEdit(); self.f_year = QSpinBox(); self.f_year.setRange(0, 2100)
+        self.f_year.setSpecialValueText("—")
+        self.f_type = QComboBox(); self.f_type.addItems(["Movie", "Series"])
+        self.f_season = QSpinBox(); self.f_season.setRange(0, 99); self.f_season.setValue(1)
+        self.f_first = QSpinBox(); self.f_first.setRange(1, 999)
+        self.f_first.setToolTip("Episode number of the first episode on this disc")
+        self.btn_search = QPushButton(QIcon.fromTheme("edit-find"), "Search TMDB")
+        self.btn_search.clicked.connect(self.search_tmdb)
+        self.btn_replan = QPushButton("Re-number")
+        self.btn_replan.setToolTip("Guess main feature / episodes again with these settings")
+        self.btn_replan.clicked.connect(self.replan)
+        g.addWidget(QLabel("Title"), 2, 0); g.addWidget(self.f_title, 2, 1, 1, 3)
+        g.addWidget(QLabel("Year"), 2, 4); g.addWidget(self.f_year, 2, 5)
+        g.addWidget(self.btn_search, 2, 6)
+        g.addWidget(QLabel("Type"), 3, 0); g.addWidget(self.f_type, 3, 1)
+        g.addWidget(QLabel("Season"), 3, 2); g.addWidget(self.f_season, 3, 3)
+        g.addWidget(QLabel("First episode"), 3, 4); g.addWidget(self.f_first, 3, 5)
+        g.addWidget(self.btn_replan, 3, 6)
+        g.setColumnStretch(1, 1)
+        root.addWidget(box)
+
+        self.table = QTableWidget(0, len(HEADERS))
+        self.table.setHorizontalHeaderLabels(HEADERS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(C_NAME, QHeaderView.ResizeMode.Stretch)
+        self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(2000)
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.table); split.addWidget(self.log)
+        split.setStretchFactor(0, 3); split.setStretchFactor(1, 1)
+        root.addWidget(split, 1)
+
+        row = QHBoxLayout()
+        self.out_edit = QLineEdit(self.cfg.video_output_dir)
+        b = QPushButton(QIcon.fromTheme("folder"), "Browse…")
+        b.setToolTip("Choose where ripped movies and shows are saved")
+        b.clicked.connect(self.choose_output)
+        self.chk_deep = QCheckBox("Decode check")
+        self.chk_deep.setToolTip("Decode every file with FFmpeg afterwards to look for stream "
+                                 "errors. Thorough but slow (UHD especially).")
+        self.chk_deep.setChecked(self.cfg.video_deep_check)
+        self.chk_nfo = QCheckBox(".nfo files"); self.chk_nfo.setChecked(self.cfg.video_write_nfo)
+        self.btn_key = QPushButton("TMDB key…"); self.btn_key.clicked.connect(self.set_tmdb_key)
+        self.btn_open = QPushButton(QIcon.fromTheme("folder-open"), "Open folder")
+        self.btn_open.setEnabled(False); self.btn_open.clicked.connect(self.open_result)
+        self.btn_rip = QPushButton(QIcon.fromTheme("media-record"), "Rip")
+        self.btn_rip.clicked.connect(self.rip_or_cancel)
+        self.btn_audio = QPushButton(QIcon.fromTheme("audio-x-generic"), "Rip audio…")
+        self.btn_audio.setToolTip("Save a concert or music title's audio as FLAC tracks, "
+                                  "one per chapter")
+        self.btn_audio.clicked.connect(self.rip_audio)
+        for w in (QLabel("Save to"), self.out_edit, b, self.chk_deep, self.chk_nfo, self.btn_key,
+                  self.btn_open, self.btn_audio, self.btn_rip):
+            row.addWidget(w)
+        root.addLayout(row)
+        self.progress = QProgressBar(); self.progress.setRange(0, 100)
+        root.addWidget(self.progress)
+
+    # ------------------------------------------------------------------ helpers
+    def say(self, text):
+        self.log.appendPlainText(text)
+
+    def fail(self, title):
+        def handler(msg):
+            self.set_busy(False)
+            self.say(f"{title} failed: {msg}")
+            QMessageBox.warning(self, title, msg)
+        return handler
+
+    def set_busy(self, busy, ripping=False):
+        for w in (self.btn_read, self.btn_folder, self.btn_eject, self.drive_combo,
+                  self.backend_combo, self.match_combo, self.btn_search, self.btn_replan,
+                  self.btn_audio):
+            w.setEnabled(not busy)
+        self.btn_rip.setEnabled(not busy or ripping)
+        self.btn_rip.setText("Cancel" if ripping else "Rip")
+        self.progress.setRange(0, 0 if busy and not ripping else 100)
+
+    def show_capabilities(self):
+        from .video.ffmpeg import capabilities
+        from .video.makemkv import license_status, makemkv_binary
+        c = capabilities()
+        yes = lambda b: "✔" if b else "✘"         # noqa: E731
+        mk = makemkv_binary()
+        parts = [f"MakeMKV {yes(mk)}", f"libdvdcss {yes(c['libdvdcss'])}",
+                 f"libaacs {yes(c['libaacs'])}" + ("" if c["keydb"] or not c["libaacs"] else " (no KEYDB.cfg)"),
+                 f"FFmpeg DVD {yes(c['dvdvideo'])}", f"FFmpeg Blu-ray {yes(c['bluray'])}",
+                 f"mkvpropedit {yes(c['mkvpropedit'])}"]
+        text = "  ·  ".join(parts)
+        if mk and license_status():
+            text += "\n" + license_status()
+        if not mk:
+            text += ("\nWithout MakeMKV: DVDs rip through FFmpeg + libdvdcss, Blu-rays through "
+                     "libaacs where keys allow, UHD not at all.")
+        self.caps_label.setText(text)
+
+    def refresh_drives(self):
+        from .toc import list_drives
+        self.drives = list_drives()
+        self.drive_combo.clear()
+        for d in self.drives:
+            self.drive_combo.addItem(d.label)
+        idx = next((i for i, d in enumerate(self.drives) if d.device == self.cfg.device), 0)
+        if self.drives:
+            self.drive_combo.setCurrentIndex(idx)
+
+    def current_drive(self):
+        i = self.drive_combo.currentIndex()
+        return self.drives[i] if 0 <= i < len(self.drives) else None
+
+    # ------------------------------------------------------------------ reading
+    def read_disc(self):
+        d = self.current_drive()
+        if not d:
+            QMessageBox.information(self, "Read disc", "No optical drive found.")
+            return
+        self._scan(d.device, "")
+
+    def open_folder_backup(self):
+        path = QFileDialog.getExistingDirectory(self, "Folder with VIDEO_TS or BDMV")
+        if path:
+            self._scan("", path)
+
+    def _scan(self, device, path):
+        from .video.disc import open_disc
+        from .video.ripper import pick_backend
+        from .video.workflow import identify_disc
+        cfg = self.cfg
+
+        def work():
+            disc = open_disc(device, path)
+            backend = pick_backend(cfg, disc.kind, require=False)
+            info = backend.scan(disc)
+            cands, errs = identify_disc(cfg, disc, info.titles)
+            return disc, backend, info.titles, cands, errs
+
+        self.set_busy(True)
+        self.say(f"Reading {device or path}… (MakeMKV can take a minute to scan a Blu-ray)")
+        start_worker(self.owner, Worker(work), self.on_scanned, self.fail("Read disc"))
+
+    def on_scanned(self, result):
+        self.set_busy(False)
+        self.disc, self.backend, self.titles, self.candidates, errs = result
+        for e in errs:
+            self.say("warning: " + e)
+        d = self.disc
+        self.disc_label.setText(
+            f"<b>{d.kind_name}</b> — {d.best_name or d.label} &nbsp; "
+            f"<span style='color:gray'>label {d.label} · TheDiscDB hash {d.content_hash or '—'} · "
+            f"{len(self.titles)} titles via {self.backend.name}</span>")
+        self.say(f"{d.kind_name} '{d.label}': {len(self.titles)} titles.")
+        if getattr(self.backend, "blocked", ""):
+            self.say("Titles can be listed and named, but not ripped: " + self.backend.blocked)
+        self.match_combo.blockSignals(True)
+        self.match_combo.clear()
+        for c in self.candidates:
+            self.match_combo.addItem(c.summary() if c.source != "manual" else "Manual / guessed")
+        self.match_combo.blockSignals(False)
+        self.on_match_changed(0)
+
+    def on_match_changed(self, i):
+        if not (0 <= i < len(self.candidates)):
+            return
+        self.ident = self.candidates[i]
+        if self.ident.source == "TMDB" and self.ident.is_series:
+            from .video.workflow import replan
+            errs = []
+            replan(self.cfg, self.ident, self.titles, self.f_first.value(), errs)
+            for e in errs:
+                self.say(e)
+        self.f_title.setText(self.ident.title)
+        self.f_year.setValue(self.ident.year or 0)
+        self.show_art()
+        if not self.ident.cover and self.cfg.video_box_art and self.ident.source != "manual":
+            self.fetch_art(self.ident)
+        self.f_type.setCurrentIndex(1 if self.ident.is_series else 0)
+        self.f_season.setValue(self.ident.season or 1)
+        self.fill_table()
+
+    # ------------------------------------------------------------------ box art
+    def fetch_art(self, ident):
+        from .video.workflow import fetch_art
+
+        def done(found):
+            if found is self.ident:
+                self.show_art()
+                if found.cover:
+                    self.say(f"Box art: {found.cover_source}")
+        start_worker(self.owner, Worker(fetch_art, self.cfg, ident), done, lambda m: None)
+
+    def show_art(self):
+        from PyQt6.QtGui import QPixmap
+        i = self.ident
+        if i and i.cover:
+            pm = QPixmap(); pm.loadFromData(i.cover)
+            if not pm.isNull():
+                self.art_label.setPixmap(pm.scaled(94, 126, Qt.AspectRatioMode.KeepAspectRatio,
+                                                   Qt.TransformationMode.SmoothTransformation))
+                self.art_label.setToolTip(i.cover_source)
+                return
+        self.art_label.setPixmap(QPixmap())
+        self.art_label.setText("No box art")
+        self.art_label.setToolTip("")
+
+    def load_art(self):
+        if not self.ident:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Box art image", os.path.expanduser("~"),
+                                              "Images (*.jpg *.jpeg *.png)")
+        if path:
+            with open(path, "rb") as fh:
+                self.ident.cover = fh.read()
+            self.ident.cover_mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+            self.ident.cover_source = f"your image ({os.path.basename(path)})"
+            self.show_art()
+
+    def fill_table(self):
+        from .video.identify import TitlePlan
+        self.table.setRowCount(0)
+        for t in self.titles:
+            plan = self.ident.plans.get(t.index) or TitlePlan()
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            chk = QTableWidgetItem()
+            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            chk.setCheckState(Qt.CheckState.Unchecked if plan.kind == "skip"
+                              else Qt.CheckState.Checked)
+            self.table.setItem(r, C_RIP, chk)
+            for col, text in ((C_TITLE, str(t.index)), (C_LEN, t.duration_str),
+                              (C_SIZE, t.size_str), (C_SRC, t.source_file),
+                              (C_STATUS, ""), (C_SHA, "")):
+                it = QTableWidgetItem(text)
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if col == C_SRC:
+                    it.setToolTip(f"segments {t.segment_map}\n{t.streams}")
+                self.table.setItem(r, col, it)
+            combo = QComboBox(); combo.addItems(AS_LABELS)
+            combo.setCurrentIndex(AS_KINDS.index(plan.kind))
+            self.table.setCellWidget(r, C_AS, combo)
+            self.table.setItem(r, C_SEASON, QTableWidgetItem(str(plan.season or "")))
+            ep = str(plan.episode or "")
+            if plan.last_episode > plan.episode:
+                ep += f"-{plan.last_episode}"
+            self.table.setItem(r, C_EP, QTableWidgetItem(ep))
+            name = QTableWidgetItem(plan.name)
+            if plan.source:
+                name.setToolTip(f"from {plan.source}")
+            self.table.setItem(r, C_NAME, name)
+
+    def search_tmdb(self):
+        from .video.identify import tmdb_search
+        if not self.cfg.tmdb_api_key:
+            self.set_tmdb_key()
+            if not self.cfg.tmdb_api_key:
+                return
+        q, year, key = self.f_title.text().strip(), self.f_year.value(), self.cfg.tmdb_api_key
+
+        def done(res):
+            self.set_busy(False)
+            if not res:
+                self.say(f"TMDB: nothing found for '{q}'.")
+                return
+            self.say(f"TMDB: {len(res)} result(s) for '{q}'.")
+            from .video.identify import guess_plans
+            for c in res:
+                c.plans = guess_plans(self.titles, c.is_series, c.season)
+            manual = [c for c in self.candidates if c.source != "TMDB"]
+            self.candidates = manual[:-1] + res + manual[-1:]
+            self.match_combo.blockSignals(True)
+            self.match_combo.clear()
+            for c in self.candidates:
+                self.match_combo.addItem(c.summary() if c.source != "manual" else "Manual / guessed")
+            self.match_combo.blockSignals(False)
+            first = self.candidates.index(res[0])
+            self.match_combo.setCurrentIndex(first)
+            self.on_match_changed(first)
+
+        self.set_busy(True)
+        start_worker(self.owner, Worker(tmdb_search, q, key, year), done, self.fail("TMDB"))
+
+    def replan(self):
+        from .video.workflow import replan
+        if not self.ident:
+            return
+        self.read_fields()
+        if self.ident.source == "TheDiscDB":
+            self.ident.source = "manual"        # the user is overriding the database layout
+        errs = []
+        replan(self.cfg, self.ident, self.titles, self.f_first.value(), errs)
+        for e in errs:
+            self.say(e)
+        self.fill_table()
+
+    def read_fields(self):
+        i = self.ident
+        i.title = self.f_title.text().strip() or i.title
+        i.year = self.f_year.value()
+        i.is_series = self.f_type.currentIndex() == 1
+        i.season = self.f_season.value() or 1
+
+    def collect_plans(self):
+        from .video.identify import TitlePlan
+        for r, t in enumerate(self.titles):
+            old = self.ident.plans.get(t.index) or TitlePlan()
+            kind = AS_KINDS[self.table.cellWidget(r, C_AS).currentIndex()]
+            if self.table.item(r, C_RIP).checkState() != Qt.CheckState.Checked:
+                kind = "skip"
+            ep_text = self.table.item(r, C_EP).text().strip()
+            first, _, last = ep_text.partition("-")
+            p = TitlePlan(kind, self.table.item(r, C_NAME).text().strip(),
+                          _int(self.table.item(r, C_SEASON).text()) or self.ident.season,
+                          _int(first), _int(last) or _int(first),
+                          old.extra_folder, old.source if kind == old.kind else "manual")
+            if kind == "episode" and not p.episode:
+                raise ValueError(f"Title {t.index} is marked as an episode but has no episode number.")
+            self.ident.plans[t.index] = p
+
+    # ------------------------------------------------------------------ ripping
+    def rip_or_cancel(self):
+        if self.ripper:
+            self.ripper.cancel()
+            self.say("Cancelling…")
+        else:
+            self.start_rip()
+
+    def start_rip(self):
+        from .video.ripper import VideoRipper
+        if not self.disc or not self.ident:
+            QMessageBox.information(self, "Rip", "Insert a DVD or Blu-ray and press Read disc.")
+            return
+        self.read_fields()
+        try:
+            self.collect_plans()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Rip", str(exc))
+            return
+        if getattr(self.backend, "blocked", ""):
+            QMessageBox.warning(self, "Rip", self.backend.blocked)
+            return
+        chosen = [t for t in self.titles if self.ident.plans[t.index].kind != "skip"]
+        if not chosen:
+            QMessageBox.information(self, "Rip", "Tick at least one title.")
+            return
+        if not self.ident.title:
+            QMessageBox.warning(self, "Rip", "Enter the movie or show title first.")
+            return
+        self.cfg.video_output_dir = self.out_edit.text().strip() or self.cfg.video_output_dir
+        self.cfg.video_deep_check = self.chk_deep.isChecked()
+        self.cfg.video_write_nfo = self.chk_nfo.isChecked()
+        self.cfg.save()
+        self.total_bytes = sum(t.size or t.duration for t in chosen)
+        self.done_bytes = 0
+        for r in range(self.table.rowCount()):
+            for c in (C_STATUS, C_SHA):
+                self.table.item(r, c).setText("")
+        d = self.current_drive()
+        worker = Worker(lambda: self.ripper.run())
+        self.ripper = VideoRipper(self.cfg, self.disc, self.backend, self.titles, self.ident,
+                                  self.cfg.video_output_dir, d.label if d and self.disc.device else "",
+                                  on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw))
+        worker.rip_event.connect(self.on_rip_event)
+        self.set_busy(True, ripping=True)
+        self.say(f"Ripping {len(chosen)} title(s) with {self.backend.name}…")
+        start_worker(self.owner, worker, self.on_rip_done, self.on_rip_failed)
+
+    # ------------------------------------------------------------------ audio only
+    def rip_audio(self):
+        from .video.audio import AudioRipper
+        if not self.disc or not self.titles:
+            QMessageBox.information(self, "Rip audio", "Read a DVD or Blu-ray first.")
+            return
+        if getattr(self.backend, "blocked", ""):
+            QMessageBox.warning(self, "Rip audio", self.backend.blocked)
+            return
+        choice = AudioDialog(self).exec()
+        if not choice:
+            return
+        title, album, pref, skip, out, keep = choice
+        import dataclasses
+        cfg = dataclasses.replace(self.cfg, output_dir=out or self.cfg.output_dir)
+        worker = Worker(lambda: self.ripper.run())
+        try:
+            self.ripper = AudioRipper(cfg, self.disc, self.backend, title, album, pref, None,
+                                      skip, on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw),
+                                      output=keep)
+        except Exception as exc:
+            self.ripper = None
+            QMessageBox.critical(self, "Rip audio", str(exc))
+            return
+        worker.rip_event.connect(self.on_audio_event)
+        self.set_busy(True, ripping=True)
+        self.say(f"Ripping the audio of title {title.index} as '{album.album_artist} – {album.album}'…")
+        start_worker(self.owner, worker, self.on_audio_done, self.on_rip_failed)
+
+    def on_audio_event(self, kind, kw):
+        if kind == "message":
+            self.say(kw["text"])
+        elif kind == "progress":
+            if kw["phase"] == "ripping":
+                self.progress.setValue(int(kw["fraction"] * 80))
+            else:
+                self.progress.setValue(80 + int(kw["fraction"] * 20))
+        elif kind == "track_done":
+            r = kw["result"]
+            self.say(f"Track {r.number:02d} {r.title}: {r.status} ({r.message})")
+
+    def on_audio_done(self, res):
+        self.ripper = None
+        self.set_busy(False)
+        if res.cancelled:
+            self.say("Cancelled.")
+            return
+        ok = sum(t.status == "ok" for t in res.tracks)
+        summary = f"{ok} of {len(res.tracks)} audio tracks saved and verified"
+        self.say(summary + (f" → {res.album_dir}" if res.album_dir else ""))
+        self.progress.setValue(100)
+        box = QMessageBox(QMessageBox.Icon.Information if res.all_ok else QMessageBox.Icon.Warning,
+                          "Audio rip finished", summary + ".", parent=self)
+        if res.log_path:
+            with open(res.log_path, encoding="utf-8") as fh:
+                box.setDetailedText(fh.read())
+        box.exec()
+
+    def row_of(self, index):
+        return next((r for r, t in enumerate(self.titles) if t.index == index), -1)
+
+    def on_rip_event(self, kind, kw):
+        if kind == "progress":
+            r = self.row_of(kw["index"])
+            self.table.item(r, C_STATUS).setText(f"{kw['phase']} {kw['fraction'] * 100:.0f}%")
+            t = self.titles[r]
+            weight = (t.size or t.duration) / (self.total_bytes or 1)
+            phase_share = {"ripping": 0.85, "checking": 0.1, "hashing": 0.05}.get(kw["phase"], 0)
+            base = {"ripping": 0, "checking": 0.85, "hashing": 0.95}.get(kw["phase"], 0)
+            if kw["phase"] == "hashing" and not self.cfg.video_deep_check:
+                base, phase_share = 0.85, 0.15
+            self.progress.setValue(int((self.done_bytes + weight * (base + phase_share * kw["fraction"])) * 100))
+        elif kind == "title_done":
+            res = kw["result"]
+            r = self.row_of(res.title.index)
+            t = self.titles[r]
+            self.done_bytes += (t.size or t.duration) / (self.total_bytes or 1)
+            st = self.table.item(r, C_STATUS)
+            st.setText({"ok": "Verified OK", "suspicious": "Suspicious", "failed": "Failed",
+                        "cancelled": "Cancelled"}.get(res.status, res.status))
+            st.setForeground(QColor(STATUS_COLORS.get(res.status, "#888")))
+            st.setToolTip(res.message)
+            self.table.item(r, C_SHA).setText(res.sha256[:16] + "…" if res.sha256 else "")
+            self.table.item(r, C_SHA).setToolTip(res.sha256)
+            self.say(f"Title {t.index}: {res.status}" + (f" — {res.message}" if res.problems else "")
+                     + (f" → {res.path}" if res.path else ""))
+
+    def on_rip_done(self, res):
+        self.ripper = None
+        self.set_busy(False)
+        self.last_result = res
+        self.btn_open.setEnabled(bool(res.base_dir and os.path.isdir(res.base_dir)))
+        if res.cancelled:
+            self.say("Rip cancelled.")
+            return
+        ok = sum(t.status == "ok" for t in res.titles)
+        summary = f"{ok} of {len(res.titles)} titles ripped and verified without problems"
+        self.say(summary)
+        self.progress.setValue(100)
+        if self.cfg.eject_when_done and self.disc and self.disc.device:
+            self.eject()
+        box = QMessageBox(QMessageBox.Icon.Information if res.all_ok else QMessageBox.Icon.Warning,
+                          "Rip finished", summary + ".", parent=self)
+        if res.log_path:
+            with open(res.log_path, encoding="utf-8") as fh:
+                box.setDetailedText(fh.read())
+        box.exec()
+
+    def on_rip_failed(self, msg):
+        self.ripper = None
+        self.set_busy(False)
+        self.say(f"Rip failed: {msg}")
+        QMessageBox.critical(self, "Rip failed", msg)
+
+    # ------------------------------------------------------------------ misc
+    def eject(self):
+        from .toc import eject
+        d = self.current_drive()
+        if d:
+            if self.disc and self.disc.device == d.device:
+                import subprocess
+                subprocess.run(["udisksctl", "unmount", "-b", d.device, "--no-user-interaction"],
+                               capture_output=True)
+            eject(d.device)
+
+    def choose_output(self):
+        d = QFileDialog.getExistingDirectory(self, "Save rips to", self.out_edit.text())
+        if d:
+            self.out_edit.setText(d)
+
+    def set_tmdb_key(self):
+        key, ok = QInputDialog.getText(
+            self, "TMDB API key",
+            "Used only when TheDiscDB doesn't know a disc. Get a free key at "
+            "themoviedb.org → Settings → API.\nPaste the API key or the read access token:",
+            QLineEdit.EchoMode.Normal, self.cfg.tmdb_api_key)
+        if ok:
+            self.cfg.tmdb_api_key = key.strip()
+            self.cfg.save()
+
+    def open_result(self):
+        if self.last_result and self.last_result.base_dir:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.last_result.base_dir))
+
+    def shutdown(self):
+        if self.ripper:
+            self.ripper.cancel()
+        self.cfg.video_output_dir = self.out_edit.text().strip() or self.cfg.video_output_dir
+
+
+def _int(text) -> int:
+    try:
+        return int(str(text).strip() or 0)
+    except ValueError:
+        return 0
+
+
+# ============================================================ audio-only rips
+class AudioDialog:
+    """Builds and shows the 'Rip audio' dialog; returns the chosen settings or None."""
+
+    PREFS = [("best", "Best quality (lossless, most channels)"), ("stereo", "Prefer stereo"),
+             ("surround", "Prefer surround")]
+    KEEP = [("auto", "FLAC for lossless audio, original format for lossy audio"),
+            ("flac", "Always FLAC"),
+            ("original", "Always the original format (.mka)")]
+
+    def __init__(self, tab: "VideoTab"):
+        from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout)
+        self.tab = tab
+        self.dlg = d = QDialog(tab)
+        d.setWindowTitle("Rip audio")
+        d.resize(640, 560)
+        lay = QVBoxLayout(d)
+        note = QLabel("Saves one title's audio as separate tracks, one per chapter: for "
+                      "concert discs, Blu-ray Pure Audio and music DVDs. Lossless audio (LPCM, "
+                      "TrueHD, DTS-HD MA) becomes FLAC at full resolution; lossy audio can stay "
+                      "in its original format. Each file is checked against the disc's audio.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        form = QFormLayout()
+        self.title_combo = QComboBox()
+        titles = tab.titles
+        default = max(range(len(titles)), key=lambda i: (titles[i].duration, titles[i].size))
+        sel = tab.table.currentRow()
+        if 0 <= sel < len(titles):
+            default = sel
+        for t in titles:
+            self.title_combo.addItem(f"Title {t.index} — {t.duration_str}, {t.chapters} chapters"
+                                     + (f"  [{t.streams}]" if t.streams else ""))
+        self.title_combo.setCurrentIndex(default)
+        self.title_combo.currentIndexChanged.connect(self.fill_tracks)
+        self.f_artist = QLineEdit()
+        self.f_album = QLineEdit(tab.f_title.text())
+        self.f_year = QLineEdit(str(tab.f_year.value() or ""))
+        self.pref = QComboBox()
+        self.pref.addItems([label for _k, label in self.PREFS])
+        self.keep = QComboBox()
+        self.keep.addItems([label for _k, label in self.KEEP])
+        self.keep.setToolTip("Lossy audio (Dolby Digital, DTS, AAC) can't gain anything from "
+                             "FLAC. Keeping it in its original format gives the same sound in "
+                             "a much smaller file.")
+        self.keep.setCurrentIndex(next((i for i, (k, _l) in enumerate(self.KEEP)
+                                        if k == tab.cfg.audio_keep), 0))
+        self.out = QLineEdit(tab.cfg.output_dir)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(lambda: self.out.setText(
+            QFileDialog.getExistingDirectory(d, "Save music to", self.out.text()) or self.out.text()))
+        out_row = QHBoxLayout(); out_row.addWidget(self.out, 1); out_row.addWidget(browse)
+        form.addRow("Title", self.title_combo)
+        form.addRow("Artist", self.f_artist)
+        form.addRow("Album", self.f_album)
+        form.addRow("Year", self.f_year)
+        form.addRow("Audio track", self.pref)
+        form.addRow("Save as", self.keep)
+        form.addRow("Save to", out_row)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        self.mb_combo = QComboBox(); self.mb_combo.setVisible(False)
+        self.mb_combo.currentIndexChanged.connect(self.use_mb)
+        b = QPushButton(QIcon.fromTheme("edit-find"), "Track names from MusicBrainz")
+        b.clicked.connect(self.lookup)
+        row.addWidget(b); row.addWidget(self.mb_combo, 1)
+        lay.addLayout(row)
+        self.tracks = QTableWidget(0, 2)
+        self.tracks.setHorizontalHeaderLabels(["", "Track name"])
+        self.tracks.verticalHeader().setVisible(True)
+        self.tracks.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.tracks.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        lay.addWidget(self.tracks, 1)
+        hint = QLabel("Untick chapters you don't want (intros, credits). Chapter counts come "
+                      "from the disc; if MakeMKV reports none, names are applied in order.")
+        hint.setWordWrap(True); hint.setStyleSheet("color: gray;")
+        lay.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                              QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Rip audio")
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        self.mb_results = []
+        self.fill_tracks()
+
+    def fill_tracks(self, names=None):
+        t = self.tab.titles[self.title_combo.currentIndex()]
+        n = max(t.chapters, len(names or []), 1)
+        old = [self.tracks.item(r, 1).text() for r in range(self.tracks.rowCount())]
+        names = names or old
+        self.tracks.setRowCount(n)
+        for r in range(n):
+            chk = QTableWidgetItem()
+            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            chk.setCheckState(Qt.CheckState.Checked)
+            self.tracks.setItem(r, 0, chk)
+            self.tracks.setItem(r, 1, QTableWidgetItem(names[r] if r < len(names) and names[r]
+                                                       else f"Track {r + 1:02d}"))
+
+    def lookup(self):
+        from .video.audio import mb_search
+        try:
+            self.mb_results = mb_search(self.f_album.text().strip(), self.f_artist.text().strip())
+        except Exception as exc:
+            QMessageBox.warning(self.dlg, "MusicBrainz", f"Lookup failed: {exc}")
+            return
+        if not self.mb_results:
+            QMessageBox.information(self.dlg, "MusicBrainz",
+                                    "No DVD or Blu-ray release with that album and artist.")
+            return
+        self.mb_combo.blockSignals(True)
+        self.mb_combo.clear()
+        for m in self.mb_results:
+            self.mb_combo.addItem(f"{m.summary()} — {len(m.tracks)} tracks ({m.source})")
+        self.mb_combo.blockSignals(False)
+        self.mb_combo.setVisible(True)
+        self.use_mb(0)
+
+    def use_mb(self, i):
+        if 0 <= i < len(self.mb_results):
+            m = self.mb_results[i]
+            self.f_artist.setText(m.album_artist); self.f_album.setText(m.album)
+            self.f_year.setText(m.year)
+            self.fill_tracks([t.title for t in m.tracks])
+
+    def exec(self):
+        from PyQt6.QtWidgets import QDialog
+        from .metadata import AlbumMeta, TrackMeta
+        if self.dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        mb = self.mb_results[self.mb_combo.currentIndex()] if self.mb_results else None
+        artist = self.f_artist.text().strip()
+        album = AlbumMeta(album=self.f_album.text().strip() or "Unknown Album",
+                          album_artist=artist or "Unknown Artist",
+                          date=self.f_year.text().strip(), source="MusicBrainz" if mb else "manual")
+        if mb:
+            album.mb_release_id, album.label, album.catalog = mb.mb_release_id, mb.label, mb.catalog
+            album.date = album.date or mb.date
+        album.tracks = [TrackMeta(self.tracks.item(r, 1).text().strip() or f"Track {r + 1:02d}",
+                                  (mb.tracks[r].artist if mb and r < len(mb.tracks) else "") or
+                                  album.album_artist)
+                        for r in range(self.tracks.rowCount())]
+        skip = {r + 1 for r in range(self.tracks.rowCount())
+                if self.tracks.item(r, 0).checkState() != Qt.CheckState.Checked}
+        self.tab.cfg.audio_keep = self.KEEP[self.keep.currentIndex()][0]
+        return (self.tab.titles[self.title_combo.currentIndex()], album,
+                self.PREFS[self.pref.currentIndex()][0], skip, self.out.text().strip(),
+                self.tab.cfg.audio_keep)

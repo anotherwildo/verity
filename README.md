@@ -1,4 +1,4 @@
-# Verity — secure CD ripping for Linux
+# Verity — secure CD, DVD and Blu-ray ripping for Linux
 
 ![Verity ripping an album](docs/screenshot.png)
 
@@ -25,6 +25,133 @@ full extraction log.
 Tags written: title, artist, album, album artist, date, genre, track/disc number and totals,
 ISRC, label, catalog number, barcode, country, compilation, MusicBrainz IDs, and the
 AccurateRip result plus rip CRC.
+
+## Splitting an album image by its cue sheet
+
+**Split cue sheet…** on the Audio CD tab (or `verity split album.cue`) takes a single-file
+rip (FLAC, WAV, or APE / WavPack / TTA / ALAC through FFmpeg) and its `.cue` and turns it
+into separate tracks, going through the same steps as a disc rip:
+
+- the cue sheet becomes the disc's table of contents, so every track is **checked against
+  AccurateRip** (images ripped offset-corrected, as EAC does, match), and a source FLAC's
+  own MD5 is tested first
+- tags come from the cue sheet (title, performer, date, genre, ISRC, catalog), or from
+  MusicBrainz with **Look up** / `--lookup`; a `cover.jpg` / `folder.jpg` beside the image
+  is used as cover art
+- pre-gaps from `INDEX 00` are appended to the previous track and kept in the new cue
+  sheet; audio before track 1 becomes the hidden track, as on a disc
+- output uses your naming pattern, FLAC/WAV choice and re-verify, plus `.cue`, `.m3u` and log
+
+```bash
+verity split "Album.cue"                    # tags from the cue sheet, into your rip folder
+verity split "Album.cue" --lookup --release 1 --here
+```
+
+Only CD audio (44.1 kHz, 16-bit stereo) can be split this way. A cue sheet that already
+points at one file per track is left alone.
+
+## DVD, Blu-ray and UHD Blu-ray
+
+The **DVD / Blu-ray** tab (or `verity video …` in a terminal) rips video discs losslessly
+to MKV, works out what's on them, names the files the way Jellyfin expects and checks
+every file.
+
+| Step | How |
+|---|---|
+| Reading | **MakeMKV** when it's installed (DVD, Blu-ray, UHD). Without it, **FFmpeg** remuxes DVDs through libdvdnav/libdvdcss and Blu-rays through libbluray/libaacs, where those libraries are installed |
+| Identification | The disc's content hash is looked up on [TheDiscDB](https://thediscdb.com), which knows which title is the film, which are episodes (with season, number and name) and which are extras. Unknown discs fall back to a TMDB search and a guess from title lengths; "play all" titles are skipped |
+| Names | `Movie (Year)/Movie (Year).mkv`, `Show (Year)/Season 01/Show S01E01 - Name.mkv`, extras in `extras/`, `deleted scenes/`, `trailers/` … |
+| Box art | The scan of your exact release from TheDiscDB (fetched from its public data on GitHub), else the TMDB poster, or an image you load. Saved as `poster.jpg` where Jellyfin looks and embedded in each MKV as its cover |
+| Tags | Segment title and Matroska tags (show, season, episode, TMDB id) with `mkvpropedit`; optional `.nfo` files for Jellyfin/Kodi |
+| Verification | Read errors reported by the backend; on Blu-ray, MakeMKV's check of every unit against the disc's AACS content-hash table; the file's length against the title on the disc; optional full decode with FFmpeg |
+| Log | `<disc>.log` with every title's source, result and SHA-256, plus `<disc>.sha256` that `sha256sum -c` can check at any time |
+
+Video DVDs and Blu-rays use strong error correction, so a read is either exact or fails
+outright. There is no AccurateRip for video: **Verified OK** means no read or hash errors,
+the length matches the disc, and (with *Decode check*) every frame decodes.
+
+### Audio only: concert discs, Blu-ray Pure Audio, music DVDs
+
+**Rip audio…** (or `verity video audio`) saves one title's audio as FLAC files, one per
+chapter, into your music folder with the CD naming pattern. Verity picks the best audio
+track (lossless first, then the most channels; or *Prefer stereo* / *Prefer surround*),
+and you can name the tracks yourself or fetch them from a DVD or Blu-ray release on
+MusicBrainz, and untick chapters you don't want.
+
+- LPCM, Dolby TrueHD / MLP and DTS-HD Master Audio are decoded bit for bit and keep their
+  resolution and channels (24-bit/96 kHz 5.1 stays 24-bit/96 kHz 5.1).
+- Lossy tracks (Dolby Digital, plain DTS, AAC) are kept in their **original format** by
+  default: the disc's data is copied untouched into one Matroska audio file (`.mka`) per
+  chapter, tagged and with cover art. FLAC would only make them bigger. *Save as* (or
+  `--keep flac|original|auto`) changes this. Compressed audio can only be cut between its
+  frames, so a track may start up to about 1/30 s from the chapter mark; Verity checks that
+  the pieces joined together are exactly the disc's audio data.
+- Each FLAC is decoded again and its audio MD5 compared with the same stretch of the disc's
+  audio track, and FLAC's own MD5 is tested. The log lists every track's MD5.
+
+```bash
+verity video audio --list                       # titles and their chapters
+verity video audio --artist "The Band" --name "Live in Atlanta" --year 2024 --lookup
+verity video audio --title 3 --prefer stereo --skip 1,14 -o ~/Music
+```
+
+DVD-Audio discs (the `AUDIO_TS` part) aren't supported; their DVD-Video part is.
+
+### What you need
+
+- **MakeMKV** for Blu-ray and UHD (and it's the most reliable choice for DVD). Verity
+  doesn't include it: install it from [makemkv.com](https://www.makemkv.com) (on Fedora the
+  Flathub version runs sandboxed and can't be called by Verity, so use a native build).
+  Blu-ray needs a key in MakeMKV: the free beta key or a purchased one. UHD discs also need
+  a drive that MakeMKV can read in LibreDrive mode.
+- **FFmpeg** and **mkvtoolnix** for checking and tagging (`sudo dnf install ffmpeg-free
+  mkvtoolnix`).
+- Without MakeMKV: DVDs need FFmpeg 7 or newer built with libdvdnav (RPM Fusion's `ffmpeg`)
+  and `libdvdcss` for encrypted discs; Blu-rays need FFmpeg with libbluray plus `libaacs`
+  and a `KEYDB.cfg` holding keys for the disc. UHD can't be read this way. The tab shows
+  which of these it found.
+- Optional: a free TMDB API key (*TMDB key…* button) for discs TheDiscDB doesn't know.
+
+Verity contains no decryption code. It uses MakeMKV or the system's libraries only if you
+have installed them. Check the law where you live before ripping copy-protected discs.
+
+### Use
+
+1. Insert the disc, open the **DVD / Blu-ray** tab and press **Read disc** (or **Open
+   backup…** for a folder with `VIDEO_TS` or `BDMV`). Scanning a Blu-ray with MakeMKV takes
+   a minute.
+2. Check the match. With a TheDiscDB match the episodes and extras are already filled in.
+   Otherwise set the title, year, *Movie* or *Series*, season and first episode and press
+   **Re-number**, or **Search TMDB**. Every row can be changed: tick or untick it, change
+   *Rip as*, the season, the episode (`3-4` for a double episode) or the name.
+3. Press **Rip**. Each title ends as **Verified OK**, **Suspicious** (hover for the reason)
+   or **Failed**.
+
+```bash
+verity video info                         # titles, match and planned names
+verity video info --series --name "Breaking Bad" --year 2008 --season 1 --first-episode 4
+verity video rip -o ~/Videos              # rip what the match says
+verity video rip --titles 1,2,3 --deep-check
+verity video rip --path ~/backups/MOVIE_DISC --movie --name "Heat" --year 1995
+```
+
+## Removing audio and subtitle tracks
+
+The **Tracks** tab opens MKV files you've already ripped (a few files, or a whole folder
+such as a season) and removes the audio and subtitle tracks you untick. Type the languages
+to keep (for example `eng, jpn`) and press **Tick by language** to set every file at once,
+or tick tracks by hand. Commentary tracks are dropped unless *Keep commentary* is ticked,
+and every file keeps at least one audio track.
+
+Nothing is re-encoded: `mkvmerge` (from mkvtoolnix) copies the kept tracks, chapters and
+tags into a new file that replaces the original, or keeps the original as `.orig` if you
+ask. If the default track is removed, the first kept one becomes the default. For files
+Verity ripped, the disc's `.sha256` file is updated and the change is noted in its log.
+
+## Appearance
+
+**View → Theme** chooses *Follow system* (the default, which uses your KDE colour scheme),
+*Light* or *Dark*.
 
 ## Install from the download (Fedora, Debian/Ubuntu or Arch)
 
@@ -113,7 +240,11 @@ pip install --user -e .[test,discid]
 python -m pytest tests
 ```
 
-The tests cover disc IDs against libdiscid, AccurateRip checksums against a literal port of
+The video tests build DVD IFO and Blu-ray MPLS structures in memory, check the content
+hash against TheDiscDB's value for a real disc, parse MakeMKV robot output, and run full
+rips through a stand-in `makemkvcon` that makes real MKV files with FFmpeg.
+
+The CD tests cover disc IDs against libdiscid, AccurateRip checksums against a literal port of
 the reference algorithm, response parsing, drive-offset matching, and full rips through a
 simulated drive, including bad reads, unrecoverable tracks, offline AccurateRip, cdrdao
 gap parsing, cue sheets with pre-gaps and index marks, and hidden tracks. A stand-in
