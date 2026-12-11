@@ -1,0 +1,240 @@
+"""MakeMKV backend: runs `makemkvcon` in robot mode (-r) and parses what it prints.
+
+Verity never ships or bundles MakeMKV.  If the user has installed it, it is used for
+everything it supports (DVD, Blu-ray and UHD Blu-ray); otherwise the FFmpeg backend is
+used where it can be.
+
+Robot-mode lines used here:
+  CINFO:id,code,"value"            disc info      (2 = name, 32 = volume label)
+  TINFO:title,id,code,"value"      title info     (8 chapters, 9 duration, 11 bytes,
+                                                   16 source file, 26 segment map,
+                                                   27 output file name)
+  SINFO:title,stream,id,code,"v"   stream info    (1 type, 30 description)
+  MSG:code,flags,count,"text",...  messages
+  PRGV:current,total,max           progress
+"""
+from __future__ import annotations
+
+import csv
+import os
+import re
+import shutil
+import subprocess
+import threading
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .disc import VideoTitle
+
+AP_NAME, AP_CHAPTERS, AP_DURATION, AP_BYTES = 2, 8, 9, 11
+AP_SOURCE, AP_SEGMENTS, AP_OUTPUT, AP_TYPE, AP_DESC, AP_VOLUME = 16, 26, 27, 1, 30, 32
+AP_ORIG_TITLE = 24                      # DVD title number ("01"); TheDiscDB uses it too
+
+# Messages that mean the copy may not be perfect.  MakeMKV words its errors in a few ways,
+# so these are matched on the text rather than on message codes.
+ERROR_PATTERNS = [
+    re.compile(p, re.I) for p in (
+        r"error .*while reading", r"medium error", r"scsi error", r"read error",
+        r"hash check (failed|error)", r"corrupt", r"failed to save", r"can't write",
+        r"too many (read )?errors", r"aacs .*fail", r"failed to open disc",
+    )
+]
+HASH_TABLE = re.compile(r"content hash table.*verify", re.I)
+HASH_FAIL = re.compile(r"hash check (failed|error)|failed hash", re.I)
+SAVED = re.compile(r"(\d+) titles? saved(?:\D+(\d+) failed)?", re.I)
+
+
+class MakeMKVError(RuntimeError):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def makemkv_binary() -> str | None:
+    return shutil.which("makemkvcon") or shutil.which("makemkvcon64")
+
+
+def license_status() -> str:
+    """'' if a key looks configured, otherwise a hint for the user."""
+    conf = os.path.expanduser("~/.MakeMKV/settings.conf")
+    try:
+        with open(conf, encoding="utf-8", errors="replace") as fh:
+            if re.search(r'^\s*app_Key\s*=\s*"\S+"', fh.read(), re.M):
+                return ""
+    except OSError:
+        pass
+    return ("No MakeMKV key found in ~/.MakeMKV/settings.conf. DVDs work without one; "
+            "Blu-ray needs the free beta key or a purchased key (see makemkv.com).")
+
+
+def split_robot(line: str) -> tuple[str, list[str]]:
+    kind, _, rest = line.partition(":")
+    return kind, next(csv.reader([rest], skipinitialspace=False), [])
+
+
+def parse_duration(text: str) -> float:
+    parts = [float(p) for p in text.split(":") if p.strip()]
+    sec = 0.0
+    for p in parts:
+        sec = sec * 60 + p
+    return sec
+
+
+@dataclass
+class DiscInfo:
+    name: str = ""
+    volume: str = ""
+    titles: list[VideoTitle] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+
+
+def parse_info(lines) -> DiscInfo:
+    info = DiscInfo()
+    t_attrs: dict[int, dict[int, str]] = {}
+    streams: dict[int, dict[int, dict[int, str]]] = {}
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        kind, f = split_robot(line)
+        try:
+            if kind == "CINFO" and len(f) >= 3:
+                if int(f[0]) == AP_NAME:
+                    info.name = f[2]
+                elif int(f[0]) == AP_VOLUME:
+                    info.volume = f[2]
+            elif kind == "TINFO" and len(f) >= 4:
+                t_attrs.setdefault(int(f[0]), {})[int(f[1])] = f[3]
+            elif kind == "SINFO" and len(f) >= 5:
+                streams.setdefault(int(f[0]), {}).setdefault(int(f[1]), {})[int(f[2])] = f[4]
+            elif kind == "MSG" and len(f) >= 4:
+                info.messages.append(f[3])
+        except ValueError:
+            continue
+    for idx in sorted(t_attrs):
+        a = t_attrs[idx]
+        desc = []
+        for s in streams.get(idx, {}).values():
+            if s.get(AP_TYPE) in ("Audio", "Subtitles") and s.get(AP_DESC):
+                desc.append(s[AP_DESC])
+        info.titles.append(VideoTitle(
+            index=idx, duration=parse_duration(a.get(AP_DURATION, "0")),
+            size=int(a.get(AP_BYTES, "0") or 0), chapters=int(a.get(AP_CHAPTERS, "0") or 0),
+            source_file=a.get(AP_SOURCE) or a.get(AP_ORIG_TITLE, ""), segment_map=a.get(AP_SEGMENTS, ""),
+            name=a.get(AP_NAME, "") or f"Title {idx}", streams="; ".join(desc[:4])))
+    return info
+
+
+@dataclass
+class RipReport:
+    path: str = ""
+    errors: list[str] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+    hash_checked: bool = False      # Blu-ray AACS content hash table was used
+    hash_failures: int = 0
+    saved: int | None = None
+    failed: int | None = None
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.path) and not self.errors and not self.failed
+
+
+def classify_messages(messages: list[str], report: RipReport) -> None:
+    for text in messages:
+        report.messages.append(text)
+        if HASH_TABLE.search(text):
+            report.hash_checked = True
+        if HASH_FAIL.search(text):
+            report.hash_failures += 1
+        m = SAVED.search(text)
+        if m:
+            report.saved = int(m.group(1))
+            report.failed = int(m.group(2) or 0)
+            continue
+        if any(p.search(text) for p in ERROR_PATTERNS):
+            report.errors.append(text)
+
+
+class MakeMKV:
+    name = "MakeMKV"
+
+    def __init__(self, min_length: int = 120, binary: str | None = None):
+        self.binary = binary or makemkv_binary()
+        if not self.binary:
+            raise MakeMKVError("makemkvcon not found. Install MakeMKV from makemkv.com.")
+        self.min_length = min_length
+        self._proc: subprocess.Popen | None = None
+
+    def _source(self, disc) -> str:
+        return f"dev:{disc.device}" if disc.device else f"file:{disc.root}"
+
+    def _run(self, args, on_line: Callable[[str], None], cancel: threading.Event | None):
+        cmd = [self.binary, "-r", "--progress=-same", "--noscan",
+               f"--minlength={self.min_length}"] + args
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, errors="replace", bufsize=1)
+        try:
+            for line in self._proc.stdout:
+                if cancel is not None and cancel.is_set():
+                    self._proc.kill()
+                    raise Cancelled()
+                on_line(line)
+            return self._proc.wait()
+        finally:
+            if self._proc and self._proc.poll() is None:
+                self._proc.kill()
+            self._proc = None
+
+    def cancel(self):
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+
+    def scan(self, disc, progress=lambda f: None, cancel=None) -> DiscInfo:
+        lines: list[str] = []
+
+        def on_line(line):
+            lines.append(line)
+            if line.startswith("PRGV:"):
+                _report_progress(line, progress)
+
+        rc = self._run(["info", self._source(disc)], on_line, cancel)
+        info = parse_info(lines)
+        if not info.titles:
+            last = "; ".join(info.messages[-3:])
+            raise MakeMKVError(f"MakeMKV found no titles (exit {rc}). {last}")
+        return info
+
+    def rip(self, disc, title: VideoTitle, out_dir: str, progress=lambda f: None,
+            cancel=None) -> RipReport:
+        os.makedirs(out_dir, exist_ok=True)
+        before = set(os.listdir(out_dir))
+        msgs: list[str] = []
+
+        def on_line(line):
+            kind, f = split_robot(line.rstrip("\r\n"))
+            if kind == "PRGV":
+                _report_progress(line, progress)
+            elif kind == "MSG" and len(f) >= 4:
+                msgs.append(f[3])
+
+        rc = self._run(["mkv", self._source(disc), str(title.index), out_dir], on_line, cancel)
+        report = RipReport()
+        classify_messages(msgs, report)
+        new = sorted(n for n in set(os.listdir(out_dir)) - before if n.lower().endswith(".mkv"))
+        if new:
+            report.path = os.path.join(out_dir, new[0])
+        if rc != 0 and not report.errors:
+            report.errors.append(f"makemkvcon exited with code {rc}")
+        if not new and not report.errors:
+            report.errors.append("MakeMKV didn't produce a file")
+        return report
+
+
+def _report_progress(line: str, progress) -> None:
+    try:
+        _cur, total, mx = (int(x) for x in line.strip()[5:].split(","))
+        if mx:
+            progress(min(1.0, total / mx))
+    except ValueError:
+        pass

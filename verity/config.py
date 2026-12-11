@@ -10,16 +10,20 @@ CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 
-def default_music_dir() -> str:
+def default_user_dir(kind: str, fallback: str) -> str:
     try:
         import subprocess
-        out = subprocess.run(["xdg-user-dir", "MUSIC"], capture_output=True, text=True,
+        out = subprocess.run(["xdg-user-dir", kind], capture_output=True, text=True,
                              timeout=3).stdout.strip()
         if out and out != os.path.expanduser("~"):
             return out
     except Exception:
         pass
-    return os.path.expanduser("~/Music")
+    return os.path.expanduser(fallback)
+
+
+def default_music_dir() -> str:
+    return default_user_dir("MUSIC", "~/Music")
 
 
 @dataclass
@@ -53,6 +57,21 @@ class Config:
     write_cue: bool = True
     write_m3u: bool = True
     eject_when_done: bool = True
+
+    # ---- video discs (DVD / Blu-ray / UHD)
+    video_output_dir: str = field(default_factory=lambda: default_user_dir("VIDEOS", "~/Videos"))
+    video_backend: str = "auto"          # auto | makemkv | ffmpeg
+    video_min_length: int = 120          # seconds; shorter titles are ignored
+    video_deep_check: bool = False       # decode every rip with FFmpeg to look for errors
+    video_write_nfo: bool = True         # Jellyfin / Kodi .nfo files
+    video_box_art: bool = True           # fetch box art / poster, save poster.jpg, embed it
+    video_rip_extras: bool = True        # rip titles TheDiscDB lists as extras
+    tmdb_api_key: str = ""               # optional, for discs TheDiscDB doesn't know
+    audio_keep: str = "auto"             # disc audio: auto | flac | original
+    keep_audio_langs: str = ""           # Tracks tab: "eng, jpn"
+    keep_sub_langs: str = ""
+
+    theme: str = "system"                # system | light | dark
 
     def offset_for(self, drive_key: str) -> int | None:
         v = self.drive_offsets.get(drive_key)

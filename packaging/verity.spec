@@ -1,11 +1,11 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.1.0
+%global fallback_version 1.2.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
 Release:        1%{?dist}
-Summary:        Secure, verified CD ripper (Test & Copy, AccurateRip, FLAC/WAV)
+Summary:        Secure, verified CD, DVD and Blu-ray ripper
 
 License:        MIT
 URL:            https://github.com/anotherwildo/verity
@@ -21,12 +21,24 @@ Requires:       cdparanoia
 Requires:       cdrdao
 Requires:       flac
 Recommends:     python3-discid
+# DVD / Blu-ray: FFmpeg checks and remuxes, mkvtoolnix tags the MKV files.
+# MakeMKV (makemkv.com) and libdvdcss (RPM Fusion) are used when installed.
+Recommends:     /usr/bin/ffmpeg
+Recommends:     /usr/bin/ffprobe
+Recommends:     mkvtoolnix
+Suggests:       libdvdcss
+Suggests:       libaacs
 
 %description
 Verity rips audio CDs the way Exact Audio Copy does on Windows: every track is
 read with error correction, read again to prove the result is repeatable,
 checked against the AccurateRip database, tagged from MusicBrainz and saved as
 FLAC and/or WAV with a full extraction log, cue sheet and gap detection.
+
+DVDs, Blu-rays and UHD Blu-rays are ripped losslessly to MKV with MakeMKV (if
+installed) or FFmpeg, identified from TheDiscDB and TMDB, named for Jellyfin,
+checked for read errors, AACS hash failures and length, and logged with SHA-256
+checksums.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -45,7 +57,7 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications \
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Verity.desktop
-%pyproject_check_import -e verity.gui
+%pyproject_check_import -e verity.gui -e verity.video_gui -e verity.tracks_gui
 %pytest -v tests
 
 %files -f %{pyproject_files}
@@ -55,5 +67,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Fri Dec 11 2026 anotherwildo - 1.2.0-1
+- DVD, Blu-ray and UHD Blu-ray ripping to MKV (MakeMKV or FFmpeg backend)
+- Disc identification from TheDiscDB (titles, episodes, extras) with TMDB fallback
+- Jellyfin naming, MKV tags and .nfo files; verification log and SHA-256 checksums
+- Box art for video discs: TheDiscDB release scans, TMDB posters or your own image
+- Audio-only rips of DVDs and Blu-rays: lossless to verified FLAC, lossy kept as original (.mka)
+- Split single-file album images by their cue sheet, with AccurateRip verification
+- Tracks tab: remove unwanted audio and subtitle tracks from MKV files with mkvmerge
+- View > Theme: follow the system, light or dark
+
 * Tue Dec 08 2026 anotherwildo - 1.1.0-1
 - First RPM package, built on Fedora Copr

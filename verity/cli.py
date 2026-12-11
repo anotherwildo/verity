@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from . import __version__
@@ -125,8 +126,227 @@ def cmd_rip(args, cfg):
     return 0 if res.all_ok else 1
 
 
+# ============================================================ cue sheet images
+def cmd_split(args, cfg):
+    from .cuesplit import open_image, split_config
+    from .metadata import fetch_cover, lookup_all
+    from .ripper import Ripper
+    if args.format:
+        cfg.output_format = args.format
+    if args.output:
+        cfg.output_dir = args.output
+    if args.here:
+        cfg.output_dir = os.path.dirname(os.path.abspath(args.cue))
+    img = open_image(args.cue)
+    try:
+        toc = img.toc
+        print(f"{img.image}: {len(toc.audio_tracks)} tracks, "
+              f"{int(toc.total_seconds // 60)}:{int(toc.total_seconds % 60):02d}")
+        if toc.extra.get("toc_note"):
+            print("note:", toc.extra["toc_note"])
+        cands = [img.album]
+        if args.lookup or args.release:
+            more, errs = lookup_all(toc, cfg.use_gnudb)
+            for e in errs:
+                print("warning:", e)
+            cands += more
+        for i, c in enumerate(cands):
+            print(f"  [{i}] {c.source}: {c.summary()}")
+        album = cands[min(args.release, len(cands) - 1)]
+        if album is not img.album and img.album.cover and not album.cover:
+            album.cover, album.cover_mime = img.album.cover, img.album.cover_mime
+        elif album.mb_release_id and not album.cover and (cfg.embed_cover or cfg.save_cover_file):
+            fetch_cover(album, cfg.cover_size)
+        print("Using:", album.summary())
+
+        def on_event(kind, **kw):
+            if kind == "message":
+                print(kw["text"])
+            elif kind == "track_done":
+                r = kw["result"]
+                print(f"  track {r.track.number:02d} {r.status.upper():<10} {r.ar.describe()}")
+
+        res = Ripper(split_config(cfg), toc, album, img.drive, 0, on_event=on_event,
+                     reader=img.reader).run()
+    finally:
+        img.close()
+    print(f"\nFinished: {res.album_dir}")
+    if res.log_path:
+        print(f"Log: {res.log_path}")
+    return 0 if res.all_ok else 1
+
+
+# ============================================================ video discs
+def _video_open(args, cfg, require=True):
+    from .video.disc import open_disc
+    from .video.ripper import pick_backend
+    device = "" if args.path else _drive(cfg, args.device).device
+    disc = open_disc(device, args.path or "")
+    backend = pick_backend(cfg, disc.kind, require)
+    if getattr(backend, "blocked", ""):
+        print(f"note: can list this disc but not rip it: {backend.blocked}")
+    print(f"{disc.kind_name}: {disc.best_name or disc.label}  (label {disc.label!r})")
+    print(f"TheDiscDB hash: {disc.content_hash or '-'}")
+    print(f"Scanning titles with {backend.name}…")
+    info = backend.scan(disc, cancel=None)
+    return disc, backend, info.titles
+
+
+def _video_candidates(args, cfg, disc, titles):
+    from .video.workflow import identify_disc, replan
+    cands, errs = identify_disc(cfg, disc, titles, args.name or "", args.year or 0)
+    for e in errs:
+        print("warning:", e)
+    ident = cands[min(args.match, len(cands) - 1)]
+    if args.series or args.movie or args.season or args.first_episode:
+        if args.series or args.movie:
+            ident.is_series = bool(args.series)
+        if args.season:
+            ident.season = args.season
+        if ident.source == "TheDiscDB" and (args.series or args.movie):
+            ident.source = "manual"          # user overrides the database's layout
+        replan(cfg, ident, titles, args.first_episode or 1, errs)
+    if args.name:
+        ident.title = args.name
+    if args.year:
+        ident.year = args.year
+    return cands, ident
+
+
+def _print_plan(ident, titles):
+    print(f"\n{ident.summary()}  ({'series, season %d' % ident.season if ident.is_series else 'movie'})")
+    for t in titles:
+        p = ident.plans.get(t.index)
+        print(f"  {t.index:>5}  {t.duration_str:>8}  {t.size_str:>8}  {t.source_file:<11} "
+              f"{p.describe() if p else 'Skip'}")
+
+
+def cmd_video_info(args, cfg):
+    from .video.ffmpeg import capabilities
+    from .video.makemkv import license_status, makemkv_binary
+    caps = capabilities()
+    mk = makemkv_binary()
+    print(f"MakeMKV: {mk or 'not installed'}" + (f"  ({license_status()})" if mk and license_status() else ""))
+    print("FFmpeg: " + ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in caps.items()))
+    disc, _backend, titles = _video_open(args, cfg, require=False)
+    cands, ident = _video_candidates(args, cfg, disc, titles)
+    if len(cands) > 1:
+        print("\nMatches (use --match N):")
+        for i, c in enumerate(cands):
+            print(f"  [{i}] {c.summary()}")
+    _print_plan(ident, titles)
+    return 0
+
+
+def cmd_video_rip(args, cfg):
+    from .video.identify import TitlePlan
+    from .video.ripper import VideoRipper
+    if args.output:
+        cfg.video_output_dir = args.output
+    if args.deep_check:
+        cfg.video_deep_check = True
+    disc, backend, titles = _video_open(args, cfg)
+    _cands, ident = _video_candidates(args, cfg, disc, titles)
+    if args.titles:
+        wanted = {int(x) for x in args.titles.split(",") if x.strip()}
+        for t in titles:
+            p = ident.plans.get(t.index) or TitlePlan()
+            if t.index in wanted and p.kind == "skip":
+                p.kind = "episode" if ident.is_series else "extra"
+                p.name = p.name or f"Title {t.index}"
+            elif t.index not in wanted:
+                p.kind = "skip"
+            ident.plans[t.index] = p
+    if args.cover:
+        with open(args.cover, "rb") as fh:
+            ident.cover = fh.read()
+        ident.cover_mime = "image/png" if args.cover.lower().endswith(".png") else "image/jpeg"
+        ident.cover_source = f"your image ({os.path.basename(args.cover)})"
+    elif cfg.video_box_art and not args.no_art:
+        from .video.workflow import fetch_art
+        fetch_art(cfg, ident)
+        print(f"Box art: {ident.cover_source or 'none found'}")
+    if args.no_art:
+        cfg.video_box_art = False
+    _print_plan(ident, titles)
+    if not any(p.kind != "skip" for p in ident.plans.values()):
+        print("Nothing to rip. Pick titles with --titles 1,2,3.")
+        return 2
+
+    def on_event(kind, **kw):
+        if kind == "progress":
+            print(f"\r  title {kw['index']:>5} {kw['phase']:<9} {kw['fraction'] * 100:5.1f}%",
+                  end="", flush=True)
+        elif kind == "title_done":
+            r = kw["result"]
+            print(f"\r  title {r.title.index:>5} {r.status.upper():<10} {r.plan.describe()}"
+                  + (f"  ({r.message})" if r.problems else "") + " " * 10)
+
+    drive = "" if args.path else _drive(cfg, args.device).label
+    res = VideoRipper(cfg, disc, backend, titles, ident, cfg.video_output_dir,
+                      drive, on_event=on_event).run()
+    print(f"\nFinished: {res.base_dir}")
+    if res.log_path:
+        print(f"Log: {res.log_path}")
+    if res.checksum_path:
+        print(f"Checksums: {res.checksum_path}  (check later with sha256sum -c)")
+    if cfg.eject_when_done and not res.cancelled and not args.path:
+        from .toc import eject
+        eject(disc.device)
+    return 0 if res.all_ok else 1
+
+
+def cmd_video_audio(args, cfg):
+    from .metadata import AlbumMeta, fetch_cover
+    from .video.audio import AudioRipper, mb_search
+    if args.output:
+        cfg.output_dir = args.output
+    if args.format:
+        cfg.output_format = "flac"
+    disc, backend, titles = _video_open(args, cfg, require=not args.list)
+    if args.title is not None:
+        title = next((t for t in titles if t.index == args.title), None)
+        if not title:
+            print(f"No title {args.title}. Titles: {', '.join(str(t.index) for t in titles)}")
+            return 2
+    else:
+        title = max(titles, key=lambda t: (t.duration, t.size))
+    print(f"Title {title.index}: {title.duration_str}, {title.chapters} chapter(s)"
+          + (f"  [{title.streams}]" if title.streams else ""))
+    if args.list:
+        return 0
+    album = AlbumMeta(album=args.name or disc.best_name, album_artist=args.artist or "",
+                      date=str(args.year or ""), source="manual")
+    if args.lookup:
+        cands = mb_search(album.album, album.album_artist)
+        for i, c in enumerate(cands):
+            print(f"  [{i}] {c.source}: {c.summary()}, {len(c.tracks)} tracks")
+        if cands:
+            album = cands[min(args.release, len(cands) - 1)]
+            if cfg.embed_cover or cfg.save_cover_file:
+                fetch_cover(album, cfg.cover_size)
+    print("Using:", album.summary())
+    skip = {int(x) for x in (args.skip or "").split(",") if x.strip()}
+
+    def on_event(kind, **kw):
+        if kind == "message":
+            print(kw["text"])
+        elif kind == "progress":
+            print(f"\r  {kw['phase']:<10} {kw['fraction'] * 100:5.1f}%", end="", flush=True)
+        elif kind == "track_done":
+            r = kw["result"]
+            print(f"\r  track {r.number:02d} {r.status.upper():<10} {r.title}  ({r.message})")
+
+    res = AudioRipper(cfg, disc, backend, title, album, args.prefer, args.stream, skip,
+                      on_event=on_event, output=args.keep).run()
+    print(f"\nFinished: {res.album_dir}")
+    if res.log_path:
+        print(f"Log: {res.log_path}")
+    return 0 if res.all_ok else 1
+
+
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="verity", description="Secure CD ripper")
+    p = argparse.ArgumentParser(prog="verity", description="Secure CD, DVD and Blu-ray ripper")
     p.add_argument("--version", action="version", version=f"Verity {__version__}")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("gui", help="open the window (default)")
@@ -146,6 +366,53 @@ def main(argv=None) -> int:
     s.add_argument("--no-test-copy", action="store_true")
     s.add_argument("--no-gaps", action="store_true", help="skip pre-gap detection")
     s.add_argument("--no-htoa", action="store_true", help="don't rip hidden track one audio")
+    s = sub.add_parser("split", help="split an album image (FLAC/WAV/APE…) into tracks by its cue sheet")
+    s.add_argument("cue", help="the .cue file")
+    s.add_argument("--format", choices=["flac", "wav", "both"])
+    s.add_argument("-o", "--output", help="folder to save into (default: your rip folder)")
+    s.add_argument("--here", action="store_true", help="save next to the image")
+    s.add_argument("--lookup", action="store_true", help="also look the disc up on MusicBrainz")
+    s.add_argument("--release", type=int, default=0,
+                   help="which tag source to use: 0 = cue sheet, 1+ = lookup results")
+    v = sub.add_parser("video", help="DVD / Blu-ray / UHD: show or rip titles")
+    vsub = v.add_subparsers(dest="vcmd", required=True)
+    for name, hlp in (("info", "list titles and how they'd be named"),
+                      ("rip", "rip, verify and tag the disc"),
+                      ("audio", "save a title's audio as FLAC tracks, one per chapter")):
+        s = vsub.add_parser(name, help=hlp)
+        s.add_argument("-d", "--device")
+        s.add_argument("--path", help="a folder backup (with VIDEO_TS or BDMV) instead of a disc")
+        s.add_argument("--match", type=int, default=0, help="index of the identification to use")
+        s.add_argument("--name", help="movie or show name (overrides the lookup)")
+        s.add_argument("--year", type=int)
+        g = s.add_mutually_exclusive_group()
+        g.add_argument("--movie", action="store_true")
+        g.add_argument("--series", action="store_true")
+        s.add_argument("--season", type=int)
+        s.add_argument("--first-episode", type=int, help="episode number of the first episode")
+        if name == "audio":
+            s.add_argument("--title", type=int, help="title to use (default: the longest)")
+            s.add_argument("--stream", type=int, help="audio track number (0 = first)")
+            s.add_argument("--prefer", choices=["best", "stereo", "surround"], default="best",
+                           help="which audio track to pick automatically")
+            s.add_argument("--artist")
+            s.add_argument("--lookup", action="store_true",
+                           help="get track names from MusicBrainz (DVD/Blu-ray releases)")
+            s.add_argument("--release", type=int, default=0)
+            s.add_argument("--skip", help="comma-separated chapter numbers to leave out")
+            s.add_argument("--keep", choices=["auto", "flac", "original"], default="auto",
+                           help="auto: FLAC for lossless audio, original format (.mka) for "
+                                "lossy audio; flac / original: always that")
+            s.add_argument("-o", "--output", help="music folder (default: your CD rip folder)")
+            s.add_argument("--list", action="store_true", help="only show the titles")
+            s.add_argument("--format", choices=["flac"], help=argparse.SUPPRESS)
+        if name == "rip":
+            s.add_argument("--titles", help="comma-separated title numbers to rip")
+            s.add_argument("-o", "--output")
+            s.add_argument("--deep-check", action="store_true",
+                           help="decode every file with FFmpeg to look for errors")
+            s.add_argument("--cover", help="use this image as the box art")
+            s.add_argument("--no-art", action="store_true", help="don't fetch or save box art")
     args = p.parse_args(argv)
     cfg = Config.load()
 
@@ -153,6 +420,11 @@ def main(argv=None) -> int:
         from .gui import run
         return run()
     try:
+        if args.cmd == "split":
+            return cmd_split(args, cfg)
+        if args.cmd == "video":
+            return {"info": cmd_video_info, "rip": cmd_video_rip,
+                    "audio": cmd_video_audio}[args.vcmd](args, cfg)
         return {"drives": cmd_drives, "offset": cmd_offset, "info": cmd_info,
                 "rip": cmd_rip}[args.cmd](args, cfg)
     except KeyboardInterrupt:
