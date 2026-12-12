@@ -198,6 +198,12 @@ class OptionsDialog(QDialog):
                                    "already identified.")
         f.addRow(self.auto_detect)
         f.addRow(self.clear_eject)
+        self.retry_video = QCheckBox("Re-rip DVD/Blu-ray titles that had read errors and compare "
+                                     "(like test & copy)")
+        self.retry_video.setChecked(cfg.video_retry_suspicious)
+        self.retry_video.setToolTip("If a second read gives identical data and one read was "
+                                    "clean, the title is marked Verified OK.")
+        f.addRow(self.retry_video)
         f.addRow("Rip audio CDs automatically", self.auto_cd)
         f.addRow("Rip DVDs / Blu-rays automatically", self.auto_video)
         lay.addWidget(g)
@@ -236,6 +242,7 @@ class OptionsDialog(QDialog):
         c.flac_level = self.flac_level.value()
         c.cover_size = self.cover_size.currentText()
         c.auto_detect_media = self.auto_detect.isChecked()
+        c.video_retry_suspicious = self.retry_video.isChecked()
         c.clear_on_eject = self.clear_eject.isChecked()
         c.auto_rip_cd = AUTO_RIP[self.auto_cd.currentIndex()][0]
         c.auto_rip_video = AUTO_RIP[self.auto_video.currentIndex()][0]

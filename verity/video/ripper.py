@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -42,6 +43,8 @@ class TitleResult:
     out_duration: float = 0.0
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    attempts: list[tuple[str, list[str]]] = field(default_factory=list)   # backend messages per rip
+    recovered: list[str] = field(default_factory=list)   # read errors a matching re-rip cleared
     report: RipReport | None = None
     seconds: float = 0.0
 
@@ -127,6 +130,23 @@ def deep_check(path: str, duration: float, progress=lambda f: None,
     return errs
 
 
+def content_hash(path: str, cancel: threading.Event | None = None) -> str:
+    """SHA-256 of every stream's data (not the container): two rips of the same title have
+    different MKV headers (dates, IDs) but identical streams when the reads were identical."""
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0",
+                            "-c", "copy", "-f", "streamhash", "-hash", "sha256", "-"],
+                           capture_output=True, text=True)
+    except OSError:
+        return ""
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+ERROR_DETAIL = re.compile(r"error|retry|offset|sector|lba|scsi|medium|hash|corrupt|skipp", re.I)
+
+
 def duration_ok(expected: float, actual: float) -> bool:
     if not expected:
         return actual > 0
@@ -210,10 +230,18 @@ class VideoRipper:
             return lambda f: self.emit("progress", index=title.index, phase=phase, fraction=f)
 
         report = self.backend.rip(self.disc, title, work, prog("ripping"), self._cancel)
-        tr.report = report
         if self._cancel.is_set():
             raise Cancelled()
-        tr.problems += report.errors[:10]
+        tr.attempts.append(("rip 1", report.messages))
+        matched = False
+        first_errors = report.errors[:10]
+        if report.path and (report.errors or report.hash_failures) and self.cfg.video_retry_suspicious:
+            report, matched = self._retry(title, report, work, tr, prog)
+        tr.report = report
+        if matched:
+            tr.recovered = first_errors             # a clean read gave the same data
+        else:
+            tr.problems += report.errors[:10]
         if report.hash_failures:
             tr.problems.append(f"{report.hash_failures} AACS hash check failure(s)")
         if not report.path:
@@ -247,11 +275,55 @@ class VideoRipper:
         if self.cfg.video_write_nfo:
             write_nfos(self.out_dir, self.ident, tr.plan, dest)
 
-        serious = report.errors or report.hash_failures or not streams.get("video") \
+        serious = (report.errors and not matched) or report.hash_failures \
+            or not streams.get("video") \
             or not duration_ok(title.duration, tr.out_duration) \
             or any(p.startswith("decode check") for p in tr.problems)
         tr.status = "suspicious" if serious else "ok"
         tr.seconds = time.monotonic() - t0
+
+    def _retry(self, title: VideoTitle, first: RipReport, work: str, tr: TitleResult, prog):
+        """Rip a title that had read errors again, like EAC's test and copy: if two rips
+        carry identical stream data, the errors were recovered and that copy is kept.
+        Returns (report to keep, whether two rips matched)."""
+        self.emit("progress", index=title.index, phase="comparing", fraction=0)
+        rips = [(first, content_hash(first.path, self._cancel))]
+        for n in range(max(1, self.cfg.video_retry_max)):
+            if self._cancel.is_set():
+                raise Cancelled()
+            again = self.backend.rip(self.disc, title, os.path.join(work, f"retry{n + 1}"),
+                                     prog("re-ripping"), self._cancel)
+            if self._cancel.is_set():
+                raise Cancelled()
+            tr.attempts.append((f"rip {n + 2}", again.messages))
+            if not again.path:
+                continue
+            h = content_hash(again.path, self._cancel)
+            for k, (r, hk) in enumerate(rips):
+                if h and h == hk:
+                    keep = again if len(again.errors) < len(r.errors) else r
+                    for other, _ in rips + [(again, h)]:
+                        if other is not keep and other.path and os.path.exists(other.path):
+                            os.unlink(other.path)
+                    if again.errors and r.errors:
+                        # identical, but both reads hit errors: the drive most likely skips
+                        # the same damaged spot every time, so this proves nothing
+                        tr.notes.append(f"ripped {len(rips) + 1} times; the data was identical "
+                                        "but every read reported errors, so the same damaged "
+                                        "spot is probably being skipped each time")
+                        return keep, False
+                    tr.notes.append(f"ripped {len(rips) + 1} times; rips {k + 1} and "
+                                    f"{len(rips) + 1} are identical and one read was clean, so "
+                                    "the read errors were recovered")
+                    return keep, True
+            rips.append((again, h))
+        best = min(rips, key=lambda x: (len(x[0].errors) + x[0].hash_failures))[0]
+        for r, _ in rips:
+            if r is not best and r.path and os.path.exists(r.path):
+                os.unlink(r.path)
+        tr.notes.append(f"ripped {len(rips)} times and no two rips matched; kept the one with "
+                        "the fewest errors")
+        return best, False
 
     def _trim_tracks(self, title: VideoTitle, path: str, tr: TitleResult) -> None:
         """Remove the audio and subtitle tracks the user unticked (or the language rule
@@ -342,9 +414,21 @@ class VideoRipper:
                 hc = ("Passed" if r.hash_checked and not r.hash_failures else
                       f"{r.hash_failures} failure(s)" if r.hash_failures else "Not available")
                 L.append(f"     AACS hash check       {hc}")
-            L.append(f"     Errors                {len(r.errors) or 'None'}")
-            for e in r.errors[:10]:
-                L.append(f"        {e}")
+            if t.recovered:
+                L.append(f"     Errors                {len(t.recovered)}, recovered "
+                         "(a re-rip gave identical data)")
+                for e in t.recovered:
+                    L.append(f"        {e}")
+            else:
+                L.append(f"     Errors                {len(r.errors) or 'None'}")
+                for e in r.errors[:10]:
+                    L.append(f"        {e}")
+            details = [(label, m) for label, msgs in t.attempts for m in msgs
+                       if ERROR_DETAIL.search(m) and "content hash table" not in m.lower()]
+            if details and (r.errors or t.recovered or len(t.attempts) > 1):
+                L.append("     Error details")
+                for label, m in details[:20]:
+                    L.append(f"        [{label}] {m}")
             if t.sha256:
                 L.append(f"     SHA-256               {t.sha256}")
             for n in t.notes:
@@ -359,6 +443,14 @@ class VideoRipper:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(L) + "\n")
         res.log_path = path
+        # everything the ripping backend said, for looking into problems later
+        if any(t.attempts for t in res.titles):
+            with open(os.path.join(res.base_dir, f"{self._disc_stem()}.{self.backend.name.lower()}.txt"),
+                      "w", encoding="utf-8") as fh:
+                for t in res.titles:
+                    for label, msgs in t.attempts:
+                        fh.write(f"==== Title {t.title.index}, {label} ====\n")
+                        fh.write("\n".join(msgs) + "\n\n")
 
 
 def langs(text: str) -> set[str]:

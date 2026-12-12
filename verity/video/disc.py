@@ -88,7 +88,8 @@ class VideoDisc:
 
     @property
     def best_name(self) -> str:
-        return self.disc_title or clean_label(self.label)
+        raw = self.disc_title or clean_label(self.label)
+        return strip_disc_number(raw) or raw
 
 
 # ============================================================ finding the disc
@@ -175,6 +176,22 @@ def bluray_title(root: str) -> str:
             import html
             return html.unescape(m.group(1).strip())
     return ""
+
+
+_NUM_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten"
+_DISC_RE = re.compile(
+    rf"[\s\-–—:_,.(\[]*\b(?:disc|disk)\s*(?:\d+|{_NUM_WORDS})\b(?:\s*(?:of|/)\s*\d+)?[)\]]?",
+    re.I)
+
+
+def strip_disc_number(name: str) -> str:
+    """'Doctor Who - The Celestial Toymaker - Disc 1' → 'Doctor Who - The Celestial Toymaker',
+    'Breaking Bad S1 D2' → 'Breaking Bad S1'.  The disc number belongs to the box set,
+    not to the show, so it shouldn't end up in folder and file names."""
+    s = _DISC_RE.sub("", name or "")
+    s = re.sub(r"\b(S\d{1,2})\s*D\d{1,2}\b", r"\1", s, flags=re.I)     # S1D2 → S1
+    s = re.sub(r"[\s_]+D\d{1,2}\s*$", "", s, flags=re.I)                  # trailing D2
+    return s.strip(" -–—:_,.")
 
 
 def clean_label(label: str) -> str:
