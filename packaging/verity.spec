@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.2.0
+%global fallback_version 1.3.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -67,6 +67,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Sat Dec 12 2026 anotherwildo - 1.3.0-1
+- Notice inserted discs, open the right tab and read them; clear the window on eject
+- Optional automatic ripping of CDs and DVDs/Blu-rays (off, when recognised, always)
+- Choose the audio and subtitle tracks to keep in each title, or by language
+- WAV output for audio from DVDs and Blu-rays
+- Help > Support Verity
+
 * Fri Dec 11 2026 anotherwildo - 1.2.0-1
 - DVD, Blu-ray and UHD Blu-ray ripping to MKV (MakeMKV or FFmpeg backend)
 - Disc identification from TheDiscDB (titles, episodes, extras) with TMDB fallback

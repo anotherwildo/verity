@@ -24,11 +24,14 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .disc import VideoTitle
+from .disc import StreamInfo, VideoTitle
 
 AP_NAME, AP_CHAPTERS, AP_DURATION, AP_BYTES = 2, 8, 9, 11
 AP_SOURCE, AP_SEGMENTS, AP_OUTPUT, AP_TYPE, AP_DESC, AP_VOLUME = 16, 26, 27, 1, 30, 32
 AP_ORIG_TITLE = 24                      # DVD title number ("01"); TheDiscDB uses it too
+SP_LANG, SP_CODEC_SHORT, SP_CHANNELS, SP_FLAGS, SP_NAME = 3, 6, 14, 22, 2
+STREAM_TYPES = {"Video": "video", "Audio": "audio", "Subtitles": "subtitles"}
+FORCED_FLAG = 0x1000                    # MakeMKV marks "forced only" subtitle streams
 
 # Messages that mean the copy may not be perfect.  MakeMKV words its errors in a few ways,
 # so these are matched on the text rather than on message codes.
@@ -65,8 +68,8 @@ def license_status() -> str:
                 return ""
     except OSError:
         pass
-    return ("No MakeMKV key found in ~/.MakeMKV/settings.conf. DVDs work without one; "
-            "Blu-ray needs the free beta key or a purchased key (see makemkv.com).")
+    return ("No MakeMKV key saved. That's fine during MakeMKV's 30-day trial; after it, "
+            "Blu-ray needs the free beta key or a purchased key (DVDs always work).")
 
 
 def split_robot(line: str) -> tuple[str, list[str]]:
@@ -114,14 +117,29 @@ def parse_info(lines) -> DiscInfo:
     for idx in sorted(t_attrs):
         a = t_attrs[idx]
         desc = []
-        for s in streams.get(idx, {}).values():
+        tracks = []
+        for sidx in sorted(streams.get(idx, {})):
+            s = streams[idx][sidx]
             if s.get(AP_TYPE) in ("Audio", "Subtitles") and s.get(AP_DESC):
                 desc.append(s[AP_DESC])
+            typ = STREAM_TYPES.get(s.get(AP_TYPE, ""))
+            if not typ:
+                continue
+            try:
+                flags = int(s.get(SP_FLAGS, "0") or 0)
+                channels = int(s.get(SP_CHANNELS, "0") or 0)
+            except ValueError:
+                flags, channels = 0, 0
+            text = f"{s.get(AP_DESC, '')} {s.get(SP_NAME, '')}".lower()
+            tracks.append(StreamInfo(
+                sidx, typ, s.get(SP_LANG) or "und", s.get(SP_CODEC_SHORT, ""), channels,
+                s.get(AP_DESC, ""), bool(flags & FORCED_FLAG) or "forced" in text))
         info.titles.append(VideoTitle(
             index=idx, duration=parse_duration(a.get(AP_DURATION, "0")),
             size=int(a.get(AP_BYTES, "0") or 0), chapters=int(a.get(AP_CHAPTERS, "0") or 0),
             source_file=a.get(AP_SOURCE) or a.get(AP_ORIG_TITLE, ""), segment_map=a.get(AP_SEGMENTS, ""),
-            name=a.get(AP_NAME, "") or f"Title {idx}", streams="; ".join(desc[:4])))
+            name=a.get(AP_NAME, "") or f"Title {idx}", streams="; ".join(desc[:4]),
+            tracks=tracks))
     return info
 
 
@@ -172,8 +190,15 @@ class MakeMKV:
     def _run(self, args, on_line: Callable[[str], None], cancel: threading.Event | None):
         cmd = [self.binary, "-r", "--progress=-same", "--noscan",
                f"--minlength={self.min_length}"] + args
-        self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      text=True, errors="replace", bufsize=1)
+        env, home = select_all_env()
+        try:
+            self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          text=True, errors="replace", bufsize=1, env=env)
+        except Exception:
+            if home:
+                shutil.rmtree(home, ignore_errors=True)
+            raise
+        self._home = home
         try:
             for line in self._proc.stdout:
                 if cancel is not None and cancel.is_set():
@@ -185,6 +210,9 @@ class MakeMKV:
             if self._proc and self._proc.poll() is None:
                 self._proc.kill()
             self._proc = None
+            if getattr(self, "_home", None):
+                shutil.rmtree(self._home, ignore_errors=True)
+                self._home = None
 
     def cancel(self):
         if self._proc and self._proc.poll() is None:
@@ -229,6 +257,38 @@ class MakeMKV:
         if not new and not report.errors:
             report.errors.append("MakeMKV didn't produce a file")
         return report
+
+
+def select_all_env() -> tuple[dict | None, str | None]:
+    """Run makemkvcon with every audio and subtitle stream selected.
+
+    MakeMKV's default selection rule leaves some streams out (other languages, Dolby
+    TrueHD cores …), which would make Verity's track ticks meaningless.  makemkvcon reads
+    its settings from ~/.MakeMKV, so it gets a private HOME whose .MakeMKV links to the
+    real files (key, LibreDrive data, caches) except settings.conf, which is a copy with
+    the selection rule set to "everything".  Verity then removes the unticked tracks.
+    """
+    import tempfile
+    real = os.path.expanduser("~/.MakeMKV")
+    home = tempfile.mkdtemp(prefix="verity-makemkv-")
+    mk = os.path.join(home, ".MakeMKV")
+    os.makedirs(mk)
+    lines = []
+    if os.path.isdir(real):
+        for name in os.listdir(real):
+            if name != "settings.conf":
+                os.symlink(os.path.join(real, name), os.path.join(mk, name))
+        try:
+            with open(os.path.join(real, "settings.conf"), encoding="utf-8", errors="replace") as fh:
+                lines = [l for l in fh.read().splitlines()
+                         if not l.strip().startswith("app_DefaultSelectionString")]
+        except OSError:
+            pass
+    lines.append('app_DefaultSelectionString = "+sel:all"')
+    with open(os.path.join(mk, "settings.conf"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    env = dict(os.environ, HOME=home)
+    return env, home
 
 
 def _report_progress(line: str, progress) -> None:

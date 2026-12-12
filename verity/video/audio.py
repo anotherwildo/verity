@@ -184,7 +184,7 @@ def _ffmpeg_md5(args: list[str]) -> str:
     return r.stdout.strip().split("=")[-1]
 
 
-OUTPUT_MODES = ("auto", "flac", "original")
+OUTPUT_MODES = ("auto", "flac", "original", "wav")
 CONTAINER_NOTE = "Matroska audio (.mka), the original data untouched"
 
 
@@ -215,6 +215,7 @@ class AudioRipResult:
     log_path: str = ""
     stream: AudioStream | None = None
     original_format: bool = False
+    wav: bool = False
     joined_check: str = ""              # result of the "segments add up to the disc" check
     rip_problems: list[str] = field(default_factory=list)
     cancelled: bool = False
@@ -281,7 +282,7 @@ class AudioRipper:
                 self.emit("message", text="Keeping the audio in its original format (.mka)")
                 self._extract_original(res, mkv, st, chapters, root, work)
             else:
-                self._extract(res, mkv, st, chapters, root)
+                self._extract(res, mkv, st, chapters, root, wav=self.output == "wav")
         except Cancelled:
             res.cancelled = True
         finally:
@@ -303,7 +304,9 @@ class AudioRipper:
         return a
 
     def _extract(self, res: AudioRipResult, mkv: str, st: AudioStream,
-                 chapters: list[Chapter], root: str) -> None:
+                 chapters: list[Chapter], root: str, wav: bool = False) -> None:
+        """Decode to FLAC (or WAV), chapter by chapter, and check each file's audio."""
+        res.wav = wav
         album = self._album_for(chapters)
         keep = [i for i in range(len(chapters)) if i + 1 not in self.skip]
         fmt_args, raw = _pcm_args(st)
@@ -321,10 +324,19 @@ class AudioRipper:
             span = ["-ss", f"{ch.start:.6f}", "-to", f"{ch.end:.6f}", "-i", mkv,
                     "-map", f"0:a:{st.index}"]
             out = os.path.join(root, expand_pattern(pattern, album, n, meta.title,
-                                                    meta.artist or album.album_artist) + ".flac")
+                                                    meta.artist or album.album_artist)
+                               + (".wav" if wav else ".flac"))
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y"] + span +
-                               ["-c:a", "flac", "-compression_level", str(level)] + fmt_args +
+            if wav:
+                # WAV has no real tags; the few INFO fields players read are filled in
+                enc = ["-c:a", "pcm_s16le" if st.bits <= 16 else "pcm_s24le", "-rf64", "auto"]
+                for k, v in (("title", meta.title), ("artist", meta.artist or album.album_artist),
+                             ("album", album.album), ("date", album.date), ("track", str(n))):
+                    if v:
+                        enc += ["-metadata", f"{k}={v}"]
+            else:
+                enc = ["-c:a", "flac", "-compression_level", str(level)] + fmt_args
+            p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y"] + span + enc +
                                ["-map_metadata", "-1", "-map_chapters", "-1", out],
                                capture_output=True, text=True)
             if p.returncode != 0 or not os.path.exists(out):
@@ -339,17 +351,18 @@ class AudioRipper:
                 dst = _ffmpeg_md5(["-i", out, "-map", "0:a", "-c:a", raw])
                 tr.md5 = dst
                 if src != dst:
-                    problems.append("decoded FLAC differs from the disc's audio")
+                    problems.append(f"decoded {'WAV' if wav else 'FLAC'} differs from the disc's audio")
             except AudioError as exc:
                 problems.append(f"couldn't verify: {exc}")
-            if shutil.which("flac"):
+            if not wav and shutil.which("flac"):
                 t = subprocess.run(["flac", "-t", "--silent", out], capture_output=True)
                 if t.returncode != 0:
                     problems.append("FLAC integrity test failed")
-            extra = {"SOURCEMEDIA": self.disc.kind_name if self.disc else "",
-                     "SOURCEAUDIO": st.describe(),
-                     "VERITY_AUDIO_MD5": tr.md5}
-            tag_flac(out, album, meta, n, len(keep), extra, self.cfg.embed_cover)
+            if not wav:
+                extra = {"SOURCEMEDIA": self.disc.kind_name if self.disc else "",
+                         "SOURCEAUDIO": st.describe(),
+                         "VERITY_AUDIO_MD5": tr.md5}
+                tag_flac(out, album, meta, n, len(keep), extra, self.cfg.embed_cover)
             tr.status = "failed" if any("differs" in x for x in problems) else \
                 "suspicious" if problems or res.rip_problems else "ok"
             tr.message = "; ".join(problems) or ("Verified" if tr.status == "ok"
@@ -472,7 +485,8 @@ class AudioRipper:
                 ("Ripping backend", self.backend.name if self.backend else "-"),
                 ("Audio track", st.describe() if st else "-"),
                 ("Output", CONTAINER_NOTE if res.original_format else
-                           f"FLAC level {self.cfg.flac_level}, "
+                           ("WAV (uncompressed PCM), " if res.wav else
+                            f"FLAC level {self.cfg.flac_level}, ") +
                            f"{st.bits if st and st.bits <= 24 else 24}-bit, "
                            f"{st.sample_rate if st else '?'} Hz, {st.channels if st else '?'} ch"),
                 ("Metadata source", a.source + (f" ({a.mb_release_id})" if a.mb_release_id else ""))]

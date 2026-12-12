@@ -439,6 +439,10 @@ cfg = json.load(open(os.environ["FAKE_MKV"]))
 args = [a for a in sys.argv[1:] if not a.startswith("-")]
 with open(cfg["argv_log"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
+conf = os.path.join(os.environ["HOME"], ".MakeMKV", "settings.conf")
+if os.path.exists(conf):
+    with open(cfg["argv_log"] + ".settings", "w") as fh:
+        fh.write(open(conf).read())
 print('MSG:1005,0,1,"MakeMKV v1.18.1 linux(x64-release) started","%1 started","x"')
 if args[0] == "info":
     for t in cfg["titles"]:
@@ -446,6 +450,11 @@ if args[0] == "info":
         print(f'TINFO:{i},9,0,"0:00:{t["disc_seconds"]:02d}"')
         print(f'TINFO:{i},16,0,"{t["source"]}"')
         print(f'TINFO:{i},26,0,"{t["segments"]}"')
+        for k, s in enumerate(t.get("streams", [])):
+            print(f'SINFO:{i},{k},1,0,"{s["type"]}"')
+            print(f'SINFO:{i},{k},3,0,"{s.get("lang", "und")}"')
+            print(f'SINFO:{i},{k},14,0,"{s.get("ch", 0)}"')
+            print(f'SINFO:{i},{k},30,0,"{s.get("desc", "")}"')
     sys.exit(0)
 idx, out = int(args[2]), args[3]
 t = next(t for t in cfg["titles"] if t["index"] == idx)
@@ -457,10 +466,27 @@ for m in t.get("messages", []):
 if t.get("fail"):
     print('MSG:5004,0,0,"0 titles saved, 1 failed.","x"')
     sys.exit(1)
-subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10",
-                "-f", "lavfi", "-i", "sine=frequency=440", "-t", str(t["file_seconds"]),
-                "-c:v", "mpeg2video", "-c:a", "mp2", os.path.join(out, f"title_t{idx:02d}.mkv")],
-               check=True)
+streams = t.get("streams") or [{"type": "Video"}, {"type": "Audio", "lang": "und", "ch": 2}]
+cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10"]
+maps, meta, n_in, a_n, s_n = ["-map", "0"], [], 1, 0, 0
+srt = os.path.join(out, "s.srt")
+open(srt, "w").write("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
+for s in streams:
+    if s["type"] == "Audio":
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency={300 + 100 * a_n}"]
+        maps += ["-map", str(n_in)]
+        meta += [f"-metadata:s:a:{a_n}", f"language={s.get('lang', 'und')}"]
+        meta += [f"-ac:a:{a_n}", str(s.get("ch") or 2)]
+        n_in += 1; a_n += 1
+    elif s["type"] == "Subtitles":
+        cmd += ["-i", srt]
+        maps += ["-map", str(n_in)]
+        meta += [f"-metadata:s:s:{s_n}", f"language={s.get('lang', 'und')}"]
+        n_in += 1; s_n += 1
+cmd += maps + meta + ["-t", str(t["file_seconds"]), "-c:v", "mpeg2video", "-c:a", "mp2",
+                      "-c:s", "srt", os.path.join(out, f"title_t{idx:02d}.mkv")]
+subprocess.run(cmd, check=True)
+os.remove(srt)
 print('MSG:5005,0,0,"1 titles saved","x"')
 '''
 
@@ -792,3 +818,142 @@ def test_box_art_saved_and_embedded(tmp_path, fake_makemkv):
         # the checksum covers the file with its cover attached
         assert subprocess.run(["sha256sum", "-c", os.path.basename(res.checksum_path)],
                               cwd=res.base_dir, capture_output=True).returncode == 0
+
+
+# ---------------------------------------------------------------- choosing tracks per title
+STREAMS = [{"type": "Video"},
+           {"type": "Audio", "lang": "eng", "ch": 2, "desc": "TrueHD Surround 7.1 English"},
+           {"type": "Audio", "lang": "fre", "ch": 2, "desc": "DD Surround 5.1 French"},
+           {"type": "Audio", "lang": "eng", "ch": 1, "desc": "DD Mono English Commentary"},
+           {"type": "Subtitles", "lang": "eng", "desc": "PGS English"},
+           {"type": "Subtitles", "lang": "spa", "desc": "PGS Spanish"}]
+
+
+def test_parse_makemkv_streams():
+    lines = ROBOT.splitlines() + ['SINFO:0,0,1,6201,"Video"', 'SINFO:0,3,1,6203,"Subtitles"',
+                                  'SINFO:0,3,3,0,"eng"', 'SINFO:0,3,30,0,"PGS English (forced only)"',
+                                  'SINFO:0,1,3,0,"eng"', 'SINFO:0,1,14,0,"6"',
+                                  'SINFO:0,1,6,0,"DTS-HD MA"']
+    t = mk.parse_info(lines).titles[0]
+    assert [(s.index, s.type) for s in t.tracks] == [(0, "video"), (1, "audio"), (2, "subtitles"),
+                                                     (3, "subtitles")]
+    assert t.tracks[1].channels == 6 and t.tracks[1].codec == "DTS-HD MA"
+    assert t.tracks[3].forced and not t.tracks[2].forced
+
+
+def test_default_drops_rule():
+    from verity.video.ripper import default_drops
+    t = vd.VideoTitle(1, 100, tracks=[vd.StreamInfo(0, "video"), vd.StreamInfo(1, "audio", "fre"),
+                                      vd.StreamInfo(2, "audio", "eng"), vd.StreamInfo(3, "subtitles", "en"),
+                                      vd.StreamInfo(4, "subtitles", "spa")])
+    assert default_drops(Config(keep_audio_langs="en", keep_sub_langs="eng"), [t]) == {1: {1, 4}}
+    # nothing in the wanted language: the first audio stream stays
+    assert default_drops(Config(keep_audio_langs="jpn"), [t]) == {1: {2}}
+    assert default_drops(Config(), [t]) == {}
+
+
+def test_select_all_settings(tmp_path, monkeypatch):
+    from verity.video.makemkv import select_all_env
+    real = tmp_path / ".MakeMKV"
+    real.mkdir()
+    (real / "settings.conf").write_text('app_Key = "T-abc"\napp_DefaultSelectionString = "-sel:all"\n')
+    (real / "sdf.bin").write_bytes(b"x")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    env, home = select_all_env()
+    try:
+        conf = open(os.path.join(home, ".MakeMKV/settings.conf")).read()
+        assert 'app_Key = "T-abc"' in conf and '"+sel:all"' in conf and "-sel:all" not in conf
+        assert os.path.islink(os.path.join(home, ".MakeMKV/sdf.bin"))
+        assert env["HOME"] == home
+    finally:
+        shutil.rmtree(home)
+
+
+@pytest.mark.skipif(not shutil.which("mkvmerge"), reason="mkvmerge missing")
+def test_rip_removes_unticked_tracks(tmp_path, fake_makemkv):
+    from verity import mkvedit
+    backend = fake_makemkv([{"index": 0, "source": "00763.mpls", "segments": "262",
+                             "disc_seconds": 3, "file_seconds": 3, "streams": STREAMS}])
+    disc = _bd(tmp_path)
+    titles = backend.scan(disc).titles
+    assert [s.type for s in titles[0].tracks] == ["video", "audio", "audio", "audio",
+                                                  "subtitles", "subtitles"]
+    ident = Identity("Heat", 1995, plans={0: TitlePlan("main")})
+    # untick French audio, the commentary and Spanish subtitles
+    res = VideoRipper(Config(), disc, backend, titles, ident, str(tmp_path / "out"),
+                      drops={0: {2, 3, 5}}).run()
+    r = res.titles[0]
+    assert r.status == "ok", r.problems
+    left = [(t.type, mkvedit.lang_key(t.language)) for t in mkvedit.read_file(r.path).tracks]
+    assert left == [("video", "und"), ("audio", "en"), ("subtitles", "en")]
+    assert "removed 2 audio and 1 subtitle track(s)" in r.notes
+    assert "removed 2 audio and 1 subtitle" in open(res.log_path).read()
+    # MakeMKV was asked for every stream
+    settings = open(str(tmp_path / "argv.log") + ".settings").read()
+    assert 'app_DefaultSelectionString = "+sel:all"' in settings
+
+
+@pytest.mark.skipif(not shutil.which("mkvmerge"), reason="mkvmerge missing")
+def test_rip_language_rule_without_track_list(tmp_path, fake_makemkv):
+    from verity import mkvedit
+    backend = fake_makemkv([{"index": 0, "source": "00763.mpls", "segments": "262",
+                             "disc_seconds": 3, "file_seconds": 3, "streams": STREAMS}])
+    disc = _bd(tmp_path)
+    titles = backend.scan(disc).titles
+    titles[0].tracks = []              # as with the FFmpeg backend: list known only after ripping
+    cfg = Config(keep_audio_langs="eng", keep_sub_langs="eng")
+    res = VideoRipper(cfg, disc, backend, titles, Identity("Heat", 1995, plans={0: TitlePlan("main")}),
+                      str(tmp_path / "out")).run()
+    left = [mkvedit.lang_key(t.language) for t in mkvedit.read_file(res.titles[0].path).removable]
+    assert left == ["en", "en", "en"]   # both English audio tracks and English subtitles
+
+
+def test_match_tracks_order_and_gaps():
+    from verity.mkvedit import MkvTrack, match_tracks
+    streams = [vd.StreamInfo(0, "video"), vd.StreamInfo(1, "audio", "eng", channels=8),
+               vd.StreamInfo(2, "audio", "eng", channels=6), vd.StreamInfo(3, "audio", "fre", channels=6),
+               vd.StreamInfo(4, "subtitles", "eng")]
+    tracks = [MkvTrack(0, "video", "V"), MkvTrack(1, "audio", "A", "en", channels=8),
+              MkvTrack(2, "audio", "A", "fr", channels=6), MkvTrack(3, "subtitles", "S", "eng")]
+    # stream 2 wasn't written by MakeMKV; the French track still pairs with stream 3
+    assert match_tracks(streams, tracks) == {0: 0, 1: 1, 2: 3, 3: 4}
+
+
+# ---------------------------------------------------------------- disc watching
+def test_classify_media():
+    from verity.discwatch import classify
+    assert classify({}) is None
+    assert classify({"ID_CDROM_MEDIA": "1", "ID_CDROM_MEDIA_CD": "1",
+                     "ID_CDROM_MEDIA_TRACK_COUNT_AUDIO": "12"}) == "audio"
+    assert classify({"ID_CDROM_MEDIA": "1", "ID_CDROM_MEDIA_CD": "1",
+                     "ID_CDROM_MEDIA_TRACK_COUNT_DATA": "1"}) == "data"
+    assert classify({"ID_CDROM_MEDIA": "1", "ID_CDROM_MEDIA_DVD": "1"}) == "dvd"
+    assert classify({"ID_CDROM_MEDIA": "1", "ID_CDROM_MEDIA_BD": "1"}) == "bluray"
+
+
+def test_watcher_events():
+    from verity import discwatch as dw
+    states = iter([dw.NO_DISC, dw.NOT_READY, dw.DISC_OK, dw.DISC_OK, dw.DISC_OK,
+                   dw.TRAY_OPEN, dw.TRAY_OPEN])
+    kinds = iter([None, "dvd"])           # udev needs a moment to classify the disc
+    w = dw.Watcher("/dev/sr0", status=lambda d: next(states), kind=lambda d: next(kinds))
+    events = [w.poll() for _ in range(7)]
+    assert events == [None, None, None, ("inserted", "dvd"), None, ("removed", None), None]
+
+
+# ---------------------------------------------------------------- WAV for disc audio
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg missing")
+def test_audio_rip_wav(tmp_path):
+    import wave
+    from verity.metadata import AlbumMeta, TrackMeta
+    from verity.video.audio import AudioRipper
+    mkv = _concert_mkv(str(tmp_path / "concert.mkv"))
+    album = AlbumMeta(album="Live", album_artist="The Band", tracks=[TrackMeta("One"),
+                                                                     TrackMeta("Two"), TrackMeta("Three")])
+    res = AudioRipper(Config(output_dir=str(tmp_path / "Music")),
+                      vd.VideoDisc("", str(tmp_path), "bluray", label="L"), None,
+                      vd.VideoTitle(0, 9), album, stream_index=2, source_mkv=mkv, output="wav").run()
+    assert [t.status for t in res.tracks] == ["ok"] * 3, [t.message for t in res.tracks]
+    with wave.open(os.path.join(res.album_dir, "02 - Two.wav")) as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (2, 2, 48000)
+    assert "WAV (uncompressed PCM)" in open(res.log_path).read()

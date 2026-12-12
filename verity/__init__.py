@@ -1,2 +1,2 @@
 """Verity – secure, verified CD, DVD and Blu-ray ripping for Linux."""
-__version__ = "1.2.0"
+__version__ = "1.3.0"

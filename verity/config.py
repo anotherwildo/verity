@@ -73,6 +73,12 @@ class Config:
 
     theme: str = "system"                # system | light | dark
 
+    # ---- automation
+    auto_detect_media: bool = True       # notice inserted discs, open the right tab, read them
+    clear_on_eject: bool = True          # empty the window when the disc comes out
+    auto_rip_cd: str = "off"             # off | matched | always
+    auto_rip_video: str = "off"          # off | matched | always
+
     def offset_for(self, drive_key: str) -> int | None:
         v = self.drive_offsets.get(drive_key)
         return None if v is None else int(v)

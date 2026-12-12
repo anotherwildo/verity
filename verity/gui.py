@@ -5,7 +5,7 @@ import os
 import sys
 import traceback
 
-from PyQt6.QtCore import QObject, Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -20,6 +20,10 @@ from .metadata import AlbumMeta, TrackMeta
 
 STATUS_COLORS = {"ok": "#2e9e4f", "suspicious": "#d08a00", "failed": "#c0392b", "skipped": "#888888",
                  "cancelled": "#888888"}
+
+
+DONATE_URL = "https://www.paypal.com/qrcodes/p2pqrc/K5AKVLJ6QAYEN"
+AUTO_RIP = [("off", "Off"), ("matched", "When the disc is recognised"), ("always", "Always")]
 
 
 # ============================================================ theme
@@ -170,6 +174,32 @@ class OptionsDialog(QDialog):
         f.addRow("Various artists naming", self.naming_va)
         f.addRow(hint)
         f.addRow("FLAC compression level", self.flac_level)
+        flac_hint = QLabel("FLAC is lossless at every level: the audio is identical. Higher "
+                           "levels only make smaller files and take a little longer to encode. "
+                           "8 is the smallest.")
+        flac_hint.setWordWrap(True); flac_hint.setStyleSheet("color: gray;")
+        f.addRow(flac_hint)
+        lay.addWidget(g)
+
+        g = QGroupBox("Automation")
+        f = QFormLayout(g)
+        self.auto_detect = QCheckBox("Notice inserted discs, open the right tab and read them")
+        self.auto_detect.setChecked(cfg.auto_detect_media)
+        self.clear_eject = QCheckBox("Clear the window when a disc is ejected "
+                                     "(finished results stay until the next disc)")
+        self.clear_eject.setChecked(cfg.clear_on_eject)
+        self.auto_cd = QComboBox(); self.auto_video = QComboBox()
+        for combo, cur in ((self.auto_cd, cfg.auto_rip_cd), (self.auto_video, cfg.auto_rip_video)):
+            combo.addItems([label for _k, label in AUTO_RIP])
+            combo.setCurrentIndex(next((i for i, (k, _l) in enumerate(AUTO_RIP) if k == cur), 0))
+        self.auto_cd.setToolTip("Recognised = found on MusicBrainz or GnuDB. CDs are only ripped "
+                                "automatically when the drive's read offset is confirmed.")
+        self.auto_video.setToolTip("Recognised = found on TheDiscDB, so titles and episodes are "
+                                   "already identified.")
+        f.addRow(self.auto_detect)
+        f.addRow(self.clear_eject)
+        f.addRow("Rip audio CDs automatically", self.auto_cd)
+        f.addRow("Rip DVDs / Blu-rays automatically", self.auto_video)
         lay.addWidget(g)
 
         g = QGroupBox("Extras")
@@ -205,6 +235,10 @@ class OptionsDialog(QDialog):
         c.naming_various = self.naming_va.text().strip() or c.naming_various
         c.flac_level = self.flac_level.value()
         c.cover_size = self.cover_size.currentText()
+        c.auto_detect_media = self.auto_detect.isChecked()
+        c.clear_on_eject = self.clear_eject.isChecked()
+        c.auto_rip_cd = AUTO_RIP[self.auto_cd.currentIndex()][0]
+        c.auto_rip_video = AUTO_RIP[self.auto_video.currentIndex()][0]
         for k, cb in self.checks.items():
             setattr(c, k, cb.isChecked())
 
@@ -226,6 +260,10 @@ class MainWindow(QMainWindow):
         self.last_result = None
         self.gap_detector = None
         self.image = None                  # album image opened from a cue sheet
+        self.auto = False                  # this CD was read automatically
+        self.lookup_done = False
+        self.showing_result = False        # a finished rip is on screen
+        self.watcher = None
         self.rows: list[int] = []          # track number shown on each table row (0 = HTOA)
         self.setWindowTitle("Verity — Secure Disc Ripper")
         self.resize(1100, 760)
@@ -245,6 +283,11 @@ class MainWindow(QMainWindow):
         self.tracks_tab = TracksTab(self.cfg, self)
         self.tabs.addTab(self.tracks_tab, QIcon.fromTheme("document-edit"), "Tracks")
         self.setCentralWidget(self.tabs)
+        # watch the drive for discs going in and out
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(2000)
+        self.poll_timer.timeout.connect(self.poll_drive)
+        self.poll_timer.start()
 
     # ------------------------------------------------------------------ layout
     def _build(self):
@@ -280,6 +323,7 @@ class MainWindow(QMainWindow):
 
         # album metadata
         meta_box = QGroupBox("Album")
+        self.meta_box = meta_box
         mh = QHBoxLayout(meta_box)
         self.cover_label = QLabel("No cover"); self.cover_label.setFixedSize(160, 160)
         self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -381,7 +425,12 @@ class MainWindow(QMainWindow):
             theme_menu.addAction(act)
 
         about = QAction("About Verity", self); about.triggered.connect(self.about)
-        self.menuBar().addMenu("&Help").addAction(about)
+        donate = QAction("Support Verity…", self)
+        donate.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(DONATE_URL)))
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction(about)
+        help_menu.addSeparator()
+        help_menu.addAction(donate)
         self.statusBar().showMessage("Ready")
 
     # ------------------------------------------------------------------ logging
@@ -445,7 +494,9 @@ class MainWindow(QMainWindow):
             self.detect_offset(quiet=True)
         else:
             self.offset_note.setText("saved")
-        self.read_disc()
+        self.watcher = None                 # start watching the newly chosen drive
+        if not self.cfg.auto_detect_media:  # otherwise the watcher reads whatever disc is in
+            self.read_disc()
 
     def on_offset_changed(self, v):
         if self.drive_key():
@@ -493,12 +544,14 @@ class MainWindow(QMainWindow):
             self.gap_detector.cancel()
             self.gap_detector = None
 
-    def read_disc(self):
+    def read_disc(self, auto: bool = False):
         from .toc import read_toc
         d = self.current_drive()
         if not d:
             return
         self.close_image()
+        self.clear_cd()
+        self.auto, self.lookup_done = auto, False
         self.stop_gap_detection()
         self.set_busy(True)
         self.say(f"Reading TOC from {d.device}…")
@@ -557,6 +610,7 @@ class MainWindow(QMainWindow):
         self.say(f"Gap detection finished: {n} track(s) with pre-gaps"
                  + (f", {idx} extra index mark(s)" if idx else "") + ".")
         self.refresh_gap_column()
+        self.maybe_auto_rip()
 
     def on_gaps_failed(self, msg, det):
         if det is not self.gap_detector:
@@ -565,6 +619,7 @@ class MainWindow(QMainWindow):
         self.progress.setFormat("%p%"); self.progress.setValue(0)
         self.say(f"Gap detection unavailable: {msg}. Ripping still works; the cue sheet "
                  "just won't contain pre-gaps.")
+        self.maybe_auto_rip()
 
     def refresh_gap_column(self):
         from .toc import msf
@@ -621,6 +676,81 @@ class MainWindow(QMainWindow):
         self.set_album(img.album)
         self.offset_note.setText("not used for images")
 
+    # ------------------------------------------------------------------ automation
+    def clear_cd(self):
+        """Forget the CD that was in the drive (not a cue sheet image, not during a rip)."""
+        if self.ripper or self.image:
+            return
+        self.stop_gap_detection()
+        self.toc, self.album, self.candidates = None, None, []
+        self.showing_result = False
+        self.auto = self.lookup_done = False
+        self.table.setRowCount(0); self.rows = []
+        self.release_combo.blockSignals(True); self.release_combo.clear()
+        self.release_combo.blockSignals(False)
+        for w in self.meta_box.findChildren(QLineEdit):
+            w.clear()
+        self.cover_label.setPixmap(QPixmap()); self.cover_label.setText("No cover")
+        self.progress.setFormat("%p%"); self.progress.setValue(0)
+
+    def busy_anywhere(self) -> bool:
+        return bool(self.ripper or self.video_tab.ripper or
+                    getattr(self.tracks_tab, "busy", False))
+
+    def poll_drive(self):
+        from .discwatch import Watcher
+        if not (self.cfg.auto_detect_media or self.cfg.clear_on_eject):
+            return
+        d = self.current_drive()
+        if not d or self.busy_anywhere():
+            return
+        if not self.watcher or self.watcher.device != d.device:
+            self.watcher = Watcher(d.device)
+        ev = self.watcher.poll()
+        if not ev:
+            return
+        kind_of, kind = ev
+        if kind_of == "removed":
+            self.say("Disc ejected.")
+            if self.cfg.clear_on_eject:
+                if not self.showing_result:
+                    self.clear_cd()
+                if not self.video_tab.last_result_shown():
+                    self.video_tab.clear()
+            return
+        if not self.cfg.auto_detect_media:
+            return
+        if kind == "audio":
+            self.say("Audio CD inserted.")
+            self.tabs.setCurrentIndex(0)
+            self.read_disc(auto=True)
+        elif kind in ("dvd", "bluray"):
+            self.say(f"{'DVD' if kind == 'dvd' else 'Blu-ray'} inserted.")
+            self.tabs.setCurrentIndex(1)
+            self.video_tab.select_drive(d.device)
+            self.video_tab.read_disc(auto=True)
+        else:
+            self.say("Data disc inserted: nothing for Verity to rip.")
+
+    def maybe_auto_rip(self):
+        """Start a hands-free rip once the lookup and gap detection have both finished."""
+        if not self.auto or self.ripper or not self.toc or not self.lookup_done or self.gap_detector:
+            return
+        self.auto = False
+        mode = self.cfg.auto_rip_cd
+        if mode == "off":
+            return
+        if mode == "matched" and not getattr(self, "matched", False):
+            self.say("Auto-rip skipped: the disc wasn't found on MusicBrainz or GnuDB. "
+                     "Enter the tags and press Rip.")
+            return
+        if self.offset_note.text().startswith(("unknown", "not in", "lookup failed")):
+            self.say("Auto-rip skipped: this drive's read offset isn't confirmed yet "
+                     "(press Detect offset once).")
+            return
+        self.say("Auto-rip: starting.")
+        self.start_rip(auto=True)
+
     def lookup(self):
         from .metadata import lookup_all
         if not self.toc:
@@ -650,6 +780,9 @@ class MainWindow(QMainWindow):
                  else "No match found — enter tags manually.")
         self.release_combo.setCurrentIndex(0)
         self.on_release_changed(0)
+        self.lookup_done = True
+        self.matched = bool(cands) and not self.image
+        self.maybe_auto_rip()
 
     def on_release_changed(self, i):
         if not self.toc:
@@ -752,19 +885,20 @@ class MainWindow(QMainWindow):
             return
         self.start_rip()
 
-    def start_rip(self):
+    def start_rip(self, auto: bool = False):
         from .ripper import Ripper
         if not self.toc:
             QMessageBox.information(self, "Rip", "Insert an audio CD and press Read disc.")
             return
-        if not self.image and self.offset_note.text().startswith(("unknown", "not in", "lookup failed")):
+        if not auto and not self.image and \
+                self.offset_note.text().startswith(("unknown", "not in", "lookup failed")):
             r = QMessageBox.question(self, "Read offset",
                                      f"The read offset for this drive isn't confirmed "
                                      f"(currently {self.offset_spin.value():+d}). Rips with a wrong "
                                      "offset won't match AccurateRip. Continue anyway?")
             if r != QMessageBox.StandardButton.Yes:
                 return
-        if self.gap_detector:
+        if self.gap_detector and not auto:
             r = QMessageBox.question(self, "Gap detection running",
                                      "Pre-gap detection hasn't finished yet. Stop it and rip "
                                      "now? (The cue sheet won't include pre-gaps.)")
@@ -805,6 +939,7 @@ class MainWindow(QMainWindow):
         self.set_busy(True, ripping=True)
         self.say(f"Splitting {len(selected)} track(s) from the image…" if self.image else
                  f"Ripping {len(selected)} track(s) with offset {self.offset_spin.value():+d}…")
+        self.rip_was_auto = auto
         start_worker(self, worker, self.on_rip_done, self.on_rip_failed)
 
     def row_for(self, number):
@@ -855,6 +990,7 @@ class MainWindow(QMainWindow):
         self.ripper = None
         self.set_busy(False)
         self.last_result = res
+        self.showing_result = True
         self.btn_open.setEnabled(bool(res.album_dir))
         main = [t for t in res.tracks if t.track.number != 0]
         ok = sum(t.status == "ok" for t in main)
@@ -871,6 +1007,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(100)
         if self.cfg.eject_when_done and not self.image:
             self.eject(clear=False)      # keep the results on screen
+        if getattr(self, "rip_was_auto", False):
+            return                      # hands-free: no dialog waiting to be dismissed
         box = QMessageBox(QMessageBox.Icon.Information if res.all_ok else QMessageBox.Icon.Warning,
                           "Rip finished", summary + ".", parent=self)
         if res.log_path:
@@ -906,7 +1044,9 @@ class MainWindow(QMainWindow):
                           "Cover Art Archive artwork, FLAC and WAV output.<br><br>"
                           "DVD / Blu-ray / UHD: MakeMKV or FFmpeg (with the system's libdvdcss / "
                           "libaacs) for lossless MKV, TheDiscDB and TMDB identification, "
-                          "Jellyfin naming, AACS hash and duration checks, SHA-256 log.")
+                          "Jellyfin naming, AACS hash and duration checks, SHA-256 log."
+                          f"<br><br>Verity is free. If it's useful to you, you can "
+                          f"<a href='{DONATE_URL}'>support its development</a>.")
 
     def set_theme(self, name: str):
         self.cfg.theme = name
@@ -914,6 +1054,7 @@ class MainWindow(QMainWindow):
         apply_theme(QApplication.instance(), name)
 
     def closeEvent(self, e):
+        self.poll_timer.stop()
         self.stop_gap_detection()
         self.video_tab.shutdown()
         self.close_image()
