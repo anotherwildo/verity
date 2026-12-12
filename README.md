@@ -316,6 +316,12 @@ add a repository variable `COPR_PROJECT` set to `anotherwildo/apps`.
 
 MIT licensed.
 
+## Release announcements
+
+`.github/workflows/discord-release.yml` posts each published release to Discord. It needs
+the channel's webhook URL saved as the repository secret `DISCORD_WEBHOOK`. *Run workflow*
+on the Actions tab (Discord release announcement) announces an existing release by its tag.
+
 ## Support
 
 Verity is free. If it's useful to you, you can support its development through
