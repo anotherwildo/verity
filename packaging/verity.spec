@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.4.0
+%global fallback_version 1.5.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -68,6 +68,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Sat Dec 12 2026 anotherwildo - 1.5.0-1
+- Titles with read errors are re-ripped and compared; a clean matching read marks them Verified OK
+- Error details and every MakeMKV message are saved with the log
+- "Disc 1" and similar are left out of show names taken from the disc
+
 * Sat Dec 12 2026 anotherwildo - 1.4.0-1
 - Disc contents shown as a MakeMKV-style tree with a checkbox for every audio and subtitle track
 - Every track is kept by default; Languages… is an optional shortcut for unticking

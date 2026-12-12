@@ -458,6 +458,11 @@ if args[0] == "info":
     sys.exit(0)
 idx, out = int(args[2]), args[3]
 t = next(t for t in cfg["titles"] if t["index"] == idx)
+counter = cfg["argv_log"] + f".runs{idx}"
+run = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+open(counter, "w").write(str(run))
+if "error_runs" in t:
+    t["messages"] = t["messages"] if run in t["error_runs"] else []
 print('MSG:5085,0,0,"Loaded content hash table, will verify integrity of M2TS files.","x"')
 for k in range(0, 65537, 32768):
     print(f"PRGV:{k},{k},65536")
@@ -473,7 +478,8 @@ srt = os.path.join(out, "s.srt")
 open(srt, "w").write("1\n00:00:00,000 --> 00:00:01,000\nHi\n")
 for s in streams:
     if s["type"] == "Audio":
-        cmd += ["-f", "lavfi", "-i", f"sine=frequency={300 + 100 * a_n}"]
+        freq = 300 + 100 * a_n + (7 * run if t.get("vary") else 0)
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency={freq}"]
         maps += ["-map", str(n_in)]
         meta += [f"-metadata:s:a:{a_n}", f"language={s.get('lang', 'und')}"]
         meta += [f"-ac:a:{a_n}", str(s.get("ch") or 2)]
@@ -550,6 +556,7 @@ def test_full_rip_series(tmp_path, fake_makemkv):
     assert "MakeMKV v1.18.1 linux(x64-release)" in log
     assert "AACS hash check       Passed" in log and "MEDIUM ERROR" in log
     assert "1 of 4 titles ripped without problems" in log
+    assert "same damaged spot" in res.titles[1].notes[0]      # identical errors on every read
     assert any(k == "progress" and kw["phase"] == "ripping" for k, kw in events)
     assert not any(n.startswith(".verity-tmp") for n in os.listdir(out))
     if shutil.which("mkvpropedit"):
@@ -1004,3 +1011,60 @@ def test_preview_pipes_reader_into_player(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert out.stat().st_size > 10000 and out.read_bytes()[:4] == b"\x1a\x45\xdf\xa3"   # Matroska
+
+
+# ---------------------------------------------------------------- names and re-rips
+@pytest.mark.parametrize("raw,clean", [
+    ("Doctor Who - The Celestial Toymaker - Disc 1", "Doctor Who - The Celestial Toymaker"),
+    ("Breaking Bad S1 D2", "Breaking Bad S1"), ("The Wire: Season 3 (Disc Two)", "The Wire: Season 3"),
+    ("Lost Season 1 Disc 3 of 7", "Lost Season 1"), ("Discovery", "Discovery"), ("Heat", "Heat")])
+def test_strip_disc_number(raw, clean):
+    assert vd.strip_disc_number(raw) == clean
+    assert vd.VideoDisc("", "/x", "bluray", label="L", disc_title=raw).best_name == clean
+
+
+READ_ERR = "Error 'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR' occurred while reading '/BDMV/STREAM/00178.m2ts' at offset '61440'"
+
+
+def _one_title(fake_makemkv, **extra):
+    t = {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3,
+         "file_seconds": 3, "messages": [READ_ERR]}
+    t.update(extra)
+    return fake_makemkv([t])
+
+
+def test_reread_recovers_errors(tmp_path, fake_makemkv):
+    backend = _one_title(fake_makemkv, error_runs=[1])        # only the first read fails
+    disc = _bd(tmp_path)
+    titles = backend.scan(disc).titles
+    res = VideoRipper(Config(), disc, backend, titles, Identity("Heat", 1995, plans={0: TitlePlan("main")}),
+                      str(tmp_path / "out")).run()
+    r = res.titles[0]
+    assert r.status == "ok", r.problems
+    assert r.recovered == [READ_ERR] and len(r.attempts) == 2
+    assert "rips 1 and 2 are identical and one read was clean" in r.notes[0]
+    log = open(res.log_path).read()
+    assert "recovered (a re-rip gave identical data)" in log and "offset '61440'" in log
+    assert os.path.exists(os.path.join(res.base_dir, "LIVE.makemkv.txt")) or \
+        any(n.endswith(".makemkv.txt") for n in os.listdir(res.base_dir))
+    assert len([n for n in os.listdir(res.base_dir) if n.endswith(".mkv")]) == 1
+
+
+def test_reread_without_match_stays_suspicious(tmp_path, fake_makemkv):
+    backend = _one_title(fake_makemkv, vary=True, error_runs=[1, 2, 3])   # every read differs
+    disc = _bd(tmp_path)
+    titles = backend.scan(disc).titles
+    res = VideoRipper(Config(), disc, backend, titles, Identity("Heat", 1995, plans={0: TitlePlan("main")}),
+                      str(tmp_path / "out")).run()
+    r = res.titles[0]
+    assert r.status == "suspicious" and len(r.attempts) == 3
+    assert "no two rips matched" in r.notes[0]
+    assert len([n for n in os.listdir(res.base_dir) if n.endswith(".mkv")]) == 1
+
+
+def test_reread_can_be_turned_off(tmp_path, fake_makemkv):
+    backend = _one_title(fake_makemkv)
+    disc = _bd(tmp_path)
+    res = VideoRipper(Config(video_retry_suspicious=False), disc, backend, backend.scan(disc).titles,
+                      Identity("Heat", 1995, plans={0: TitlePlan("main")}), str(tmp_path / "out")).run()
+    assert res.titles[0].status == "suspicious" and len(res.titles[0].attempts) == 1

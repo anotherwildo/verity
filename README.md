@@ -66,6 +66,12 @@ every file.
 | Verification | Read errors reported by the backend; on Blu-ray, MakeMKV's check of every unit against the disc's AACS content-hash table; the file's length against the title on the disc; optional full decode with FFmpeg |
 | Log | `<disc>.log` with every title's source, result and SHA-256, plus `<disc>.sha256` that `sha256sum -c` can check at any time |
 
+**Read errors:** when MakeMKV reports a read error, Verity rips that title again (up to two
+more times) and compares the stream data. If a clean read matches, the error was recovered
+and the title is *Verified OK*; the log says so. If every read hits the error, or no two
+reads agree, it stays *Suspicious*. Every message from MakeMKV is saved next to the log as
+`<disc>.makemkv.txt`. (Options → Automation turns this off.)
+
 Video DVDs and Blu-rays use strong error correction, so a read is either exact or fails
 outright. There is no AccurateRip for video: **Verified OK** means no read or hash errors,
 the length matches the disc, and (with *Decode check*) every frame decodes.

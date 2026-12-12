@@ -65,6 +65,8 @@ class Config:
     video_deep_check: bool = False       # decode every rip with FFmpeg to look for errors
     video_write_nfo: bool = True         # Jellyfin / Kodi .nfo files
     video_box_art: bool = True           # fetch box art / poster, save poster.jpg, embed it
+    video_retry_suspicious: bool = True  # re-rip titles with read errors and compare
+    video_retry_max: int = 2             # extra rips at most
     video_rip_extras: bool = True        # rip titles TheDiscDB lists as extras
     tmdb_api_key: str = ""               # optional, for discs TheDiscDB doesn't know
     audio_keep: str = "auto"             # disc audio: auto | flac | original
