@@ -162,6 +162,40 @@ verity video rip --titles 1,2,3 --deep-check
 verity video rip --path ~/backups/MOVIE_DISC --movie --name "Heat" --year 1995
 ```
 
+### Checking rips against other people's (Verity rip database)
+
+CDs have AccurateRip. For DVDs and Blu-rays, Verity has its own database. After each
+title is ripped, Verity takes the SHA-256 of every stream in the file and asks the
+database how many other people got exactly the same data from the same disc.
+
+- If the video and at least one audio track match someone else's rip, any read errors
+  didn't damage the data, so the title is marked **Verified OK**.
+- The log shows the result for every title, for example
+  *video matches 3 other rips; audio 2 of 2 track(s) match*.
+- Sharing your own checksums is off until you tick it. Only good rips are shared, and only
+  the disc's ID, the title numbers and the checksums are sent: no file names and nothing
+  about you.
+
+Set it up in **Options → Verity rip database**. The server is a small Cloudflare Worker in
+[`server/verity-db`](server/verity-db/README.md). `verity video rip --no-db` skips it for
+one rip.
+
+### Adding a disc to TheDiscDB
+
+When TheDiscDB doesn't know a disc, name its titles yourself, then press **Add to
+TheDiscDB…**. Verity writes the files TheDiscDB's contribution form asks for to a folder
+and opens [thediscdb.com/contribute](https://thediscdb.com/contribute):
+
+- `disc01.txt`: the MakeMKV scan log, with the drive's serial number removed
+- `disc01-summary.txt`: each title's name, source file, segment map, season and episode
+- `disc01.json`: the same, with the disc's content hash
+- `README.txt`: the steps to follow
+
+Once TheDiscDB accepts the disc, everyone who rips it gets the names filled in
+automatically.
+
+From the command line: `verity video info --series --name "…" --contribute ~/tdb-pack`.
+
 ## Automatic mode
 
 In **Options → Automation**:

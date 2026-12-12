@@ -67,6 +67,11 @@ class Config:
     video_box_art: bool = True           # fetch box art / poster, save poster.jpg, embed it
     video_retry_suspicious: bool = True  # re-rip titles with read errors and compare
     video_retry_max: int = 2             # extra rips at most
+
+    # ---- Verity rip database (checksums of DVD / Blu-ray rips, like AccurateRip)
+    veritydb_url: str = ""               # e.g. https://verity-db.<account>.workers.dev
+    veritydb_submit: bool = False        # share checksums of good rips (opt-in)
+    veritydb_install: str = ""           # random id, generated on first use
     video_rip_extras: bool = True        # rip titles TheDiscDB lists as extras
     tmdb_api_key: str = ""               # optional, for discs TheDiscDB doesn't know
     audio_keep: str = "auto"             # disc audio: auto | flac | original

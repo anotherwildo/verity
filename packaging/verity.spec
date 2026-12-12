@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.5.0
+%global fallback_version 1.6.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -68,6 +68,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Sat Dec 12 2026 anotherwildo - 1.6.0-1
+- Verity rip database: DVD/Blu-ray rips are checked against other people's rips, like AccurateRip
+- Optional, opt-in sharing of checksums of good rips
+- "Add to TheDiscDB…" writes the files TheDiscDB's contribution form needs
+
 * Sat Dec 12 2026 anotherwildo - 1.5.0-1
 - Titles with read errors are re-ripped and compared; a clean matching read marks them Verified OK
 - Error details and every MakeMKV message are saved with the log

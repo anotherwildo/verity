@@ -208,6 +208,22 @@ class OptionsDialog(QDialog):
         f.addRow("Rip DVDs / Blu-rays automatically", self.auto_video)
         lay.addWidget(g)
 
+        g = QGroupBox("Verity rip database (DVD / Blu-ray)")
+        f = QFormLayout(g)
+        self.db_url = QLineEdit(cfg.veritydb_url)
+        self.db_url.setPlaceholderText("https://verity-db.example.workers.dev  (empty = off)")
+        self.db_submit = QCheckBox("Share checksums of my good rips")
+        self.db_submit.setChecked(cfg.veritydb_submit)
+        db_hint = QLabel("Like AccurateRip for video: each ripped title is checked against "
+                         "other people's rips of the same disc, and a match clears read-error "
+                         "doubts. Sharing sends only the disc's ID, title numbers and stream "
+                         "checksums: no file names or anything about you.")
+        db_hint.setWordWrap(True); db_hint.setStyleSheet("color: gray;")
+        f.addRow("Server", self.db_url)
+        f.addRow(self.db_submit)
+        f.addRow(db_hint)
+        lay.addWidget(g)
+
         g = QGroupBox("Extras")
         grid = QGridLayout(g)
         self.checks = {}
@@ -243,6 +259,8 @@ class OptionsDialog(QDialog):
         c.cover_size = self.cover_size.currentText()
         c.auto_detect_media = self.auto_detect.isChecked()
         c.video_retry_suspicious = self.retry_video.isChecked()
+        c.veritydb_url = self.db_url.text().strip()
+        c.veritydb_submit = self.db_submit.isChecked()
         c.clear_on_eject = self.clear_eject.isChecked()
         c.auto_rip_cd = AUTO_RIP[self.auto_cd.currentIndex()][0]
         c.auto_rip_video = AUTO_RIP[self.auto_video.currentIndex()][0]

@@ -44,6 +44,8 @@ class TitleResult:
     problems: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     attempts: list[tuple[str, list[str]]] = field(default_factory=list)   # backend messages per rip
+    streams: list = field(default_factory=list)          # veritydb.Stream checksums
+    db: str = ""                                         # what the Verity database said
     recovered: list[str] = field(default_factory=list)   # read errors a matching re-rip cleared
     report: RipReport | None = None
     seconds: float = 0.0
@@ -162,6 +164,12 @@ class VideoRipper:
         # stream indexes (VideoTitle.tracks) to leave out, by title; titles not listed use
         # the "keep languages" rule from the settings
         self.drops = drops if drops is not None else default_drops(cfg, titles)
+        self.db = None
+        self.db_known: dict = {}
+        self.db_note = ""
+        if cfg.veritydb_url:
+            from .veritydb import VerityDB, install_id
+            self.db = VerityDB(cfg.veritydb_url, install_id(cfg))
         self.titles, self.ident, self.out_dir = titles, ident, out_dir
         self.drive_name = drive_name
         self.emit = on_event
@@ -191,6 +199,13 @@ class VideoRipper:
                 fetch_art(self.cfg, self.ident)
             except Exception:
                 pass
+        if self.db:
+            try:
+                self.db_known = self.db.lookup(self.disc.content_hash)
+                self.db_note = (f"{len(self.db_known)} title(s) of this disc known"
+                                if self.db_known else "this disc isn't in it yet")
+            except Exception as exc:
+                self.db_note = f"unavailable ({exc})"
         if self.ident.cover and self.cfg.video_box_art:
             os.makedirs(work, exist_ok=True)
             self.cover_path = os.path.join(
@@ -212,6 +227,7 @@ class VideoRipper:
                 self.emit("title_done", result=tr)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        self._share(res)
         if any(t.path for t in res.titles):
             os.makedirs(res.base_dir, exist_ok=True)
             if self.cfg.video_box_art:
@@ -280,7 +296,42 @@ class VideoRipper:
             or not duration_ok(title.duration, tr.out_duration) \
             or any(p.startswith("decode check") for p in tr.problems)
         tr.status = "suspicious" if serious else "ok"
+        if self.db:
+            self._check_database(tr, title, dest, prog)
         tr.seconds = time.monotonic() - t0
+
+    def _check_database(self, tr: TitleResult, title: VideoTitle, path: str, prog) -> None:
+        """Compare the finished file's stream checksums with other people's rips.  A match
+        clears read-error doubts, as an AccurateRip match does for CDs."""
+        from .veritydb import compare, stream_hashes, title_key
+        self.emit("progress", index=title.index, phase="fingerprinting", fraction=0)
+        tr.streams = stream_hashes(path)
+        if not tr.streams:
+            tr.db = "couldn't fingerprint the file"
+            return
+        m = compare(self.db_known.get(title_key(title)), tr.streams)
+        tr.db = m.describe()
+        only_read_errors = tr.status == "suspicious" and tr.out_duration and \
+            duration_ok(title.duration, tr.out_duration) and \
+            not any(p.startswith(("decode check", "no video")) for p in tr.problems)
+        if m.verified and only_read_errors:
+            tr.status = "ok"
+            tr.notes.append("matches other people's rips in the Verity database, so the read "
+                            "errors didn't affect the data")
+
+    def _share(self, res) -> None:
+        if not (self.db and self.cfg.veritydb_submit):
+            return
+        from .veritydb import submission
+        titles = [submission(t.title, t.streams, getattr(self.backend, "name", ""), t.out_duration)
+                  for t in res.titles if t.status == "ok" and t.streams]
+        if not titles:
+            return
+        try:
+            self.db.submit(self.disc.content_hash, titles)
+            self.db_note += f"; shared {len(titles)} title(s)"
+        except Exception as exc:
+            self.db_note += f"; sharing failed ({exc})"
 
     def _retry(self, title: VideoTitle, first: RipReport, work: str, tr: TitleResult, prog):
         """Rip a title that had read errors again, like EAC's test and copy: if two rips
@@ -396,6 +447,7 @@ class VideoRipper:
             ("Box art", i.cover_source if i.cover and self.cfg.video_box_art else "none"),
             ("Ripping backend", backend_version or self.backend.name),
             ("Decode check", "Yes" if self.cfg.video_deep_check else "No"),
+            ("Verity database", self.db_note if self.db else "not set up"),
         ]
         L += [f"{k:<28}: {v}" for k, v in rows if v] + ["", ""]
         for t in res.titles:
@@ -431,6 +483,8 @@ class VideoRipper:
                     L.append(f"        [{label}] {m}")
             if t.sha256:
                 L.append(f"     SHA-256               {t.sha256}")
+            if t.db:
+                L.append(f"     Verity database       {t.db}")
             for n in t.notes:
                 L.append(f"     Tracks                {n}")
             L.append(f"     Status                {t.status.capitalize()}"
