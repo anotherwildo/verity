@@ -957,3 +957,50 @@ def test_audio_rip_wav(tmp_path):
     with wave.open(os.path.join(res.album_dir, "02 - Two.wav")) as w:
         assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (2, 2, 48000)
     assert "WAV (uncompressed PCM)" in open(res.log_path).read()
+
+
+# ---------------------------------------------------------------- previews
+def test_preview_commands(monkeypatch):
+    from verity.video import player as pl
+    dvd = vd.VideoDisc("/dev/sr0", "/run/media/u/DVD", "dvd")
+    bd = vd.VideoDisc("/dev/sr0", "/run/media/u/BD", "bluray")
+    # MakeMKV numbers titles its own way; previews use the DVD title / Blu-ray playlist
+    assert pl.title_number(vd.VideoTitle(0, 100, source_file="03"), "dvd") == 3
+    assert pl.title_number(vd.VideoTitle(2, 100, source_file="00800.mpls"), "bluray") == 800
+    assert pl.title_number(vd.VideoTitle(801, 100), "bluray") == 801
+    cmd = pl.reader_command(dvd, vd.VideoTitle(0, 100, source_file="03"), start=60)
+    assert cmd[cmd.index("-ss") + 1] == "60.0" and cmd[cmd.index("-title") + 1] == "3"
+    assert cmd[cmd.index("-ss") + 1] and cmd.index("-ss") < cmd.index("-i")
+    cmd = pl.reader_command(bd, vd.VideoTitle(2, 100, source_file="00800.mpls"))
+    assert cmd[cmd.index("-playlist") + 1] == "800" and "bluray:/run/media/u/BD" in cmd
+    assert cmd[-3:] == ["-f", "matroska", "-"]
+    assert pl.player_command("mpv", "T")[-1] == "-"
+    monkeypatch.setattr(pl, "mmbd_path", lambda: "/usr/lib/libmmbd.so.0")
+    monkeypatch.delenv("LIBAACS_PATH", raising=False)
+    env = pl.reader_env("bluray")
+    assert env["LIBAACS_PATH"] == env["LIBBDPLUS_PATH"] == "/usr/lib/libmmbd.so.0"
+    assert "LIBAACS_PATH" not in pl.reader_env("dvd")
+
+
+def test_preview_pipes_reader_into_player(tmp_path, monkeypatch):
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg missing")
+    import time
+    from verity.video import player as pl
+    out = tmp_path / "got.bin"
+    fake = tmp_path / "mpv"
+    fake.write_text(f"#!/bin/sh\ncat > {out}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    mkv = _concert_mkv(str(tmp_path / "c.mkv"))
+    monkeypatch.setattr(pl, "cannot_play", lambda kind: "")
+    monkeypatch.setattr(pl, "reader_command", lambda d, t, s=0: ["ffmpeg", "-v", "error", "-i", mkv,
+                                                                 "-map", "0", "-c", "copy",
+                                                                 "-f", "matroska", "-"])
+    p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9))
+    assert p.player_name == "mpv"
+    for _ in range(100):
+        if not p.running:
+            break
+        time.sleep(0.05)
+    assert out.stat().st_size > 10000 and out.read_bytes()[:4] == b"\x1a\x45\xdf\xa3"   # Matroska

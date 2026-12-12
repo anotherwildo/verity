@@ -70,15 +70,26 @@ Video DVDs and Blu-rays use strong error correction, so a read is either exact o
 outright. There is no AccurateRip for video: **Verified OK** means no read or hash errors,
 the length matches the disc, and (with *Decode check*) every frame decodes.
 
-### Audio and subtitle tracks
+### Titles, tracks and previews
 
-The **Audio / subtitles** column shows how many tracks each title keeps (for example
-`2/5 audio · 1/9 subs`). Click it to tick the tracks you want. **Languages…** sets the
-languages to keep for every title (for example audio `eng, jpn`, subtitles `eng`), and each
-title can still be changed on its own. Verity asks MakeMKV for every track, then removes
-the unticked ones losslessly with mkvmerge before the file is checked and hashed. With the
-FFmpeg backend the track list isn't known until a title is ripped, so the language rule is
-applied then. In a terminal: `verity video rip --keep-audio eng --keep-subs eng`.
+The disc's contents are shown as a tree, as in MakeMKV: each title can be expanded to show
+its video, audio and subtitle tracks, each with a checkbox.
+
+- **Every track is ticked by default**, so everything is ripped and kept. Untick the
+  title to skip it, or untick single audio or subtitle tracks to leave them out (each title
+  keeps at least one audio track). Right-click a title for *Keep every track* or *Remove
+  all subtitles*.
+- **Languages…** can untick other languages in every title at once (for example keep audio
+  `eng, jpn` and subtitles `eng`). *Keep everything* there goes back to the default.
+- Verity asks MakeMKV for every track, then removes the unticked ones losslessly with
+  mkvmerge before the file is checked and hashed. With the FFmpeg backend the track list
+  isn't known until a title is ripped, so only the language rule applies.
+- **▶ Play** next to a title plays it straight from the disc in mpv (or VLC / ffplay), to
+  see what an unrecognised title is before naming it. Right-click for *Play from the
+  middle* or *near the end*. Double-click the Season, Ep. or Name cell to edit it.
+  Previews need FFmpeg with Blu-ray/DVD support and a player (`sudo dnf install mpv`).
+  Encrypted Blu-rays play through MakeMKV's own library (libmmbd), so any disc MakeMKV
+  can read can be previewed.
 
 ### Audio only: concert discs, Blu-ray Pure Audio, music DVDs
 

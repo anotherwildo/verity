@@ -3,22 +3,28 @@ from __future__ import annotations
 
 import os
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QMenu, QProgressBar, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+    QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .config import Config
 from .gui import STATUS_COLORS, Worker, start_worker
 
-(C_RIP, C_TITLE, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_TRACKS, C_STATUS,
- C_SHA) = range(12)
-HEADERS = ["", "Title", "Length", "Size", "Source", "Rip as", "Season", "Ep.", "Name",
-           "Audio / subtitles", "Status", "SHA-256"]
+# The disc contents are a tree, as in MakeMKV: one row per title, with its video, audio
+# and subtitle tracks underneath.  Ticking decides what is ripped and kept.
+(C_TITLE, C_PLAY, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_STATUS,
+ C_SHA) = range(11)
+C_RIP = C_TITLE
+HEADERS = ["Title", "", "Length", "Size", "Source", "Rip as", "Season", "Ep.", "Name",
+           "Status", "SHA-256"]
+EDITABLE = (C_SEASON, C_EP, C_NAME)
+TRACK_ICONS = {"video": "🎞", "audio": "🔊", "subtitles": "💬"}
+ROLE_STREAM = Qt.ItemDataRole.UserRole + 1
 AS_KINDS = ["main", "episode", "extra", "skip"]
 AS_LABELS = ["Main feature", "Episode", "Extra", "Skip"]
 BACKENDS = ["auto", "makemkv", "ffmpeg"]
@@ -110,16 +116,26 @@ class VideoTab(QWidget):
         g.setColumnStretch(1, 1)
         root.addWidget(box)
 
-        self.table = QTableWidget(0, len(HEADERS))
-        self.table.setHorizontalHeaderLabels(HEADERS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        hh = self.table.horizontalHeader()
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(len(HEADERS))
+        self.tree.setHeaderLabels(HEADERS)
+        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tree.setUniformRowHeights(False)
+        self.tree.itemDoubleClicked.connect(self.on_tree_double_click)
+        self.tree.itemChanged.connect(self.on_tree_item_changed)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.on_tree_menu)
+        hh = self.tree.header()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(C_NAME, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(C_TITLE, QHeaderView.ResizeMode.Interactive)
+        hh.setStretchLastSection(False)
+        self.tree.setColumnWidth(C_TITLE, 140)
+        self.preview = None
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(2000)
         split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(self.table); split.addWidget(self.log)
+        split.addWidget(self.tree); split.addWidget(self.log)
         split.setStretchFactor(0, 3); split.setStretchFactor(1, 1)
         root.addWidget(split, 1)
 
@@ -317,84 +333,178 @@ class VideoTab(QWidget):
             self.ident.cover_source = f"your image ({os.path.basename(path)})"
             self.show_art()
 
+    def top(self, r):
+        return self.tree.topLevelItem(r)
+
     def fill_table(self):
+        from .mkvedit import lang_name
         from .video.identify import TitlePlan
-        self.table.setRowCount(0)
+        self.tree.blockSignals(True)
+        self.tree.clear()
         for t in self.titles:
             plan = self.ident.plans.get(t.index) or TitlePlan()
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            chk = QTableWidgetItem()
-            chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            chk.setCheckState(Qt.CheckState.Unchecked if plan.kind == "skip"
-                              else Qt.CheckState.Checked)
-            self.table.setItem(r, C_RIP, chk)
-            for col, text in ((C_TITLE, str(t.index)), (C_LEN, t.duration_str),
-                              (C_SIZE, t.size_str), (C_SRC, t.source_file),
-                              (C_STATUS, ""), (C_SHA, "")):
-                it = QTableWidgetItem(text)
-                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                if col == C_SRC:
-                    it.setToolTip(f"segments {t.segment_map}\n{t.streams}")
-                self.table.setItem(r, col, it)
-            combo = QComboBox(); combo.addItems(AS_LABELS)
-            combo.setCurrentIndex(AS_KINDS.index(plan.kind))
-            self.table.setCellWidget(r, C_AS, combo)
-            self.table.setItem(r, C_SEASON, QTableWidgetItem(str(plan.season or "")))
+            it = QTreeWidgetItem(self.tree)
+            it.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled |
+                        Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable)
+            it.setCheckState(C_TITLE, Qt.CheckState.Unchecked if plan.kind == "skip"
+                             else Qt.CheckState.Checked)
+            it.setText(C_TITLE, f"Title {t.index}")
+            it.setText(C_LEN, t.duration_str)
+            it.setText(C_SIZE, t.size_str)
+            it.setText(C_SRC, t.source_file)
+            it.setToolTip(C_SRC, f"segments {t.segment_map}" if t.segment_map else "")
+            it.setText(C_SEASON, str(plan.season or ""))
             ep = str(plan.episode or "")
             if plan.last_episode > plan.episode:
                 ep += f"-{plan.last_episode}"
-            self.table.setItem(r, C_EP, QTableWidgetItem(ep))
-            name = QTableWidgetItem(plan.name)
-            if plan.source:
-                name.setToolTip(f"from {plan.source}")
-            self.table.setItem(r, C_NAME, name)
-            btn = QPushButton(self.tracks_text(t))
-            btn.setFlat(True)
-            btn.setToolTip("Choose which audio and subtitle tracks to keep in this title")
-            btn.clicked.connect(lambda _c=False, title=t: self.edit_tracks(title))
-            self.table.setCellWidget(r, C_TRACKS, btn)
+            it.setText(C_EP, ep)
+            it.setText(C_NAME, plan.name)
+            it.setToolTip(C_NAME, (f"from {plan.source}. " if plan.source else "")
+                          + "Double-click to edit.")
+            it.setData(C_TITLE, Qt.ItemDataRole.UserRole, t.index)
+            drop = self.drops.get(t.index, set())
+            if t.tracks:
+                for st in t.tracks:
+                    ch = QTreeWidgetItem(it)
+                    label = f"{TRACK_ICONS.get(st.type, '')}  {st.type.capitalize()}"
+                    if st.type == "subtitles":
+                        label = f"{TRACK_ICONS['subtitles']}  Subtitles"
+                    parts = [label]
+                    if st.type != "video" or st.language not in ("", "und"):
+                        parts.append(lang_name(st.language))
+                    if st.describe():
+                        parts.append(st.describe())
+                    ch.setText(C_TITLE, " · ".join(parts))
+                    ch.setFirstColumnSpanned(True)
+                    ch.setData(C_TITLE, ROLE_STREAM, st.index)
+                    if st.type == "video":
+                        ch.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    else:
+                        ch.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                        ch.setCheckState(C_TITLE, Qt.CheckState.Unchecked if st.index in drop
+                                         else Qt.CheckState.Checked)
+            else:
+                ch = QTreeWidgetItem(it)
+                ch.setFirstColumnSpanned(True)
+                ch.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                ch.setText(C_TITLE, "Tracks are listed after ripping with the FFmpeg backend: "
+                                    + self.after_rip_rule())
+            self.tree.setItemWidget(it, C_AS, self._kind_combo(plan.kind))
+            play = QToolButton(); play.setText("▶"); play.setAutoRaise(True)
+            play.setToolTip("Play this title from the disc")
+            play.clicked.connect(lambda _c=False, title=t: self.play_title(title))
+            self.tree.setItemWidget(it, C_PLAY, play)
+        self.tree.blockSignals(False)
+        self.tree.collapseAll()
+
+    def _kind_combo(self, kind):
+        combo = QComboBox(); combo.addItems(AS_LABELS)
+        combo.setCurrentIndex(AS_KINDS.index(kind))
+        return combo
+
+    def on_tree_double_click(self, item, col):
+        if item.parent() is None and col in EDITABLE and not self.ripper:
+            self.tree.editItem(item, col)
+
+    def on_tree_item_changed(self, item, col):
+        """Keep self.drops in step with the track checkboxes."""
+        parent = item.parent()
+        if parent is None or col != C_TITLE:
+            return
+        sidx = item.data(C_TITLE, ROLE_STREAM)
+        if sidx is None or not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+            return
+        tidx = parent.data(C_TITLE, Qt.ItemDataRole.UserRole)
+        drop = self.drops.setdefault(tidx, set())
+        if item.checkState(C_TITLE) == Qt.CheckState.Checked:
+            drop.discard(sidx)
+        else:
+            drop.add(sidx)
+        title = next((t for t in self.titles if t.index == tidx), None)
+        audio = [st.index for st in title.tracks if st.type == "audio"] if title else []
+        if audio and all(a in drop for a in audio):
+            self.say(f"Title {tidx} needs at least one audio track; keeping the first one.")
+            QTimer.singleShot(0, lambda: self._set_track(parent, audio[0], True))
+
+    def _set_track(self, parent, sidx, keep):
+        for k in range(parent.childCount()):
+            ch = parent.child(k)
+            if ch.data(C_TITLE, ROLE_STREAM) == sidx:
+                ch.setCheckState(C_TITLE, Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
+
+    def on_tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        if item.parent() is not None:
+            item = item.parent()
+        tidx = item.data(C_TITLE, Qt.ItemDataRole.UserRole)
+        title = next((t for t in self.titles if t.index == tidx), None)
+        if not title:
+            return
+        m = QMenu(self)
+        m.addAction("▶ Play from the start", lambda: self.play_title(title))
+        for frac, label in ((0.25, "a quarter of the way in"), (0.5, "the middle"),
+                            (0.9, "near the end (credits)")):
+            m.addAction(f"▶ Play from {label}",
+                        lambda f=frac: self.play_title(title, title.duration * f))
+        if title.tracks:
+            m.addSeparator()
+            m.addAction("Keep every track", lambda: self._set_all_tracks(item, title, None))
+            m.addAction("Remove all subtitles", lambda: self._set_all_tracks(item, title, "subtitles"))
+        m.addSeparator()
+        m.addAction("Expand all titles", self.tree.expandAll)
+        m.addAction("Collapse all titles", self.tree.collapseAll)
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _set_all_tracks(self, item, title, remove_type):
+        for st in title.tracks:
+            if st.type == "video":
+                continue
+            self._set_track(item, st.index, remove_type is None or st.type != remove_type)
+
+    def after_rip_rule(self) -> str:
+        from .video.ripper import langs
+        rule = sorted(langs(self.cfg.keep_audio_langs) | langs(self.cfg.keep_sub_langs))
+        return f"keeping {', '.join(rule)}" if rule else "every track is kept"
+
+    # ------------------------------------------------------------------ preview
+    def play_title(self, title, start: float = 0):
+        from .video.player import PlayError, Preview
+        if self.ripper:
+            QMessageBox.information(self, "Play", "Wait for the rip to finish: the drive is busy.")
+            return
+        if not self.disc:
+            return
+        if self.preview and self.preview.running:
+            self.preview.stop()
+        plan = self.ident.plans.get(title.index) if self.ident else None
+        label = f"Title {title.index} ({title.duration_str})" + (f" – {plan.name}" if plan and plan.name else "")
+        try:
+            self.preview = Preview(self.disc, title, start, label=label)
+        except (PlayError, OSError) as exc:
+            QMessageBox.warning(self, "Play", str(exc))
+            return
+        self.say(f"Playing title {title.index} in {self.preview.player_name}"
+                 + (f" from {int(start // 60)}:{int(start % 60):02d}" if start else "")
+                 + ". Close the player when you've seen enough.")
+        QTimer.singleShot(4000, self._check_preview)
+
+    def _check_preview(self):
+        p = self.preview
+        if p and not p.running and p.errors:
+            self.say("Playback stopped: " + p.errors.splitlines()[-1])
 
     # ------------------------------------------------------------------ audio / subtitle tracks
-    def tracks_text(self, t) -> str:
-        from .video.ripper import langs
-        if not t.tracks:
-            rule = ", ".join(sorted(langs(self.cfg.keep_audio_langs) | langs(self.cfg.keep_sub_langs)))
-            return f"after rip: keep {rule}" if rule else "all (listed after rip)"
-        drop = self.drops.get(t.index, set())
-        a = [s for s in t.tracks if s.type == "audio"]
-        s_ = [s for s in t.tracks if s.type == "subtitles"]
-        ka = sum(x.index not in drop for x in a)
-        ks = sum(x.index not in drop for x in s_)
-        return f"{ka}/{len(a)} audio · {ks}/{len(s_)} subs"
-
-    def refresh_tracks_column(self):
-        for r, t in enumerate(self.titles):
-            w = self.table.cellWidget(r, C_TRACKS)
-            if w:
-                w.setText(self.tracks_text(t))
-
-    def edit_tracks(self, title):
-        if not title.tracks:
-            QMessageBox.information(
-                self, "Tracks",
-                "This disc's track list isn't known before ripping with the FFmpeg backend. "
-                "The languages set under Languages… are applied after each title is ripped.")
-            return
-        result = TrackDialog(self, title, self.drops.get(title.index, set())).exec()
-        if result is not None:
-            self.drops[title.index] = result
-            self.refresh_tracks_column()
-
     def edit_languages(self):
         from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
         from .video.ripper import default_drops
         d = QDialog(self); d.setWindowTitle("Languages to keep")
         lay = QVBoxLayout(d)
-        note = QLabel("Audio and subtitle tracks in other languages are left out of every "
-                      "title (you can still change single titles with their track button). "
-                      "Use ISO codes such as eng, jpn, fre, spa. Leave a box empty to keep "
-                      "every language. Each title always keeps at least one audio track.")
+        note = QLabel("Every audio and subtitle track is kept unless you untick it. To untick "
+                      "other languages in every title at once, enter the languages to keep, "
+                      "as ISO codes such as eng, jpn, fre, spa. Leave both boxes empty to keep "
+                      "everything (the default). Each title always keeps at least one audio track.")
         note.setWordWrap(True); lay.addWidget(note)
         form = QFormLayout()
         fa = QLineEdit(self.cfg.keep_audio_langs); fa.setPlaceholderText("e.g. eng, jpn")
@@ -403,13 +513,16 @@ class VideoTab(QWidget):
         lay.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                               QDialogButtonBox.StandardButton.Cancel)
+        keep_all = bb.addButton("Keep everything", QDialogButtonBox.ButtonRole.ResetRole)
+        keep_all.clicked.connect(lambda: (fa.clear(), fs.clear()))
         bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); lay.addWidget(bb)
         if d.exec() != QDialog.DialogCode.Accepted:
             return
         self.cfg.keep_audio_langs, self.cfg.keep_sub_langs = fa.text().strip(), fs.text().strip()
         self.cfg.save()
         self.drops = default_drops(self.cfg, self.titles)
-        self.refresh_tracks_column()
+        if self.ident:
+            self.fill_table()
 
     # ------------------------------------------------------------------ clearing / automation
     def clear(self):
@@ -419,7 +532,9 @@ class VideoTab(QWidget):
         self.disc = self.backend = self.ident = None
         self.titles, self.candidates, self.drops = [], [], {}
         self.auto = self.showing_result = False
-        self.table.setRowCount(0)
+        if self.preview and self.preview.running:
+            self.preview.stop()
+        self.tree.clear()
         self.match_combo.blockSignals(True); self.match_combo.clear()
         self.match_combo.blockSignals(False)
         self.f_title.clear(); self.f_year.setValue(0); self.f_season.setValue(1)
@@ -508,13 +623,13 @@ class VideoTab(QWidget):
         from .video.identify import TitlePlan
         for r, t in enumerate(self.titles):
             old = self.ident.plans.get(t.index) or TitlePlan()
-            kind = AS_KINDS[self.table.cellWidget(r, C_AS).currentIndex()]
-            if self.table.item(r, C_RIP).checkState() != Qt.CheckState.Checked:
+            kind = AS_KINDS[self.tree.itemWidget(self.top(r), C_AS).currentIndex()]
+            if self.top(r).checkState(C_TITLE) != Qt.CheckState.Checked:
                 kind = "skip"
-            ep_text = self.table.item(r, C_EP).text().strip()
+            ep_text = self.top(r).text(C_EP).strip()
             first, _, last = ep_text.partition("-")
-            p = TitlePlan(kind, self.table.item(r, C_NAME).text().strip(),
-                          _int(self.table.item(r, C_SEASON).text()) or self.ident.season,
+            p = TitlePlan(kind, self.top(r).text(C_NAME).strip(),
+                          _int(self.top(r).text(C_SEASON)) or self.ident.season,
                           _int(first), _int(last) or _int(first),
                           old.extra_folder, old.source if kind == old.kind else "manual")
             if kind == "episode" and not p.episode:
@@ -566,9 +681,9 @@ class VideoTab(QWidget):
         self.cfg.save()
         self.total_bytes = sum(t.size or t.duration for t in chosen)
         self.done_bytes = 0
-        for r in range(self.table.rowCount()):
+        for r in range(self.tree.topLevelItemCount()):
             for c in (C_STATUS, C_SHA):
-                self.table.item(r, c).setText("")
+                self.top(r).setText(c, "")
         d = self.current_drive()
         worker = Worker(lambda: self.ripper.run())
         self.ripper = VideoRipper(self.cfg, self.disc, self.backend, self.titles, self.ident,
@@ -646,7 +761,7 @@ class VideoTab(QWidget):
     def on_rip_event(self, kind, kw):
         if kind == "progress":
             r = self.row_of(kw["index"])
-            self.table.item(r, C_STATUS).setText(f"{kw['phase']} {kw['fraction'] * 100:.0f}%")
+            self.top(r).setText(C_STATUS, f"{kw['phase']} {kw['fraction'] * 100:.0f}%")
             t = self.titles[r]
             weight = (t.size or t.duration) / (self.total_bytes or 1)
             phase_share = {"ripping": 0.85, "checking": 0.1, "hashing": 0.05}.get(kw["phase"], 0)
@@ -659,13 +774,13 @@ class VideoTab(QWidget):
             r = self.row_of(res.title.index)
             t = self.titles[r]
             self.done_bytes += (t.size or t.duration) / (self.total_bytes or 1)
-            st = self.table.item(r, C_STATUS)
-            st.setText({"ok": "Verified OK", "suspicious": "Suspicious", "failed": "Failed",
-                        "cancelled": "Cancelled"}.get(res.status, res.status))
-            st.setForeground(QColor(STATUS_COLORS.get(res.status, "#888")))
-            st.setToolTip(res.message)
-            self.table.item(r, C_SHA).setText(res.sha256[:16] + "…" if res.sha256 else "")
-            self.table.item(r, C_SHA).setToolTip(res.sha256)
+            it = self.top(r)
+            it.setText(C_STATUS, {"ok": "Verified OK", "suspicious": "Suspicious", "failed": "Failed",
+                                  "cancelled": "Cancelled"}.get(res.status, res.status))
+            it.setForeground(C_STATUS, QColor(STATUS_COLORS.get(res.status, "#888")))
+            it.setToolTip(C_STATUS, res.message)
+            it.setText(C_SHA, res.sha256[:16] + "…" if res.sha256 else "")
+            it.setToolTip(C_SHA, res.sha256)
             self.say(f"Title {t.index}: {res.status}" + (f" — {res.message}" if res.problems else "")
                      + (f" ({'; '.join(res.notes)})" if res.notes else "")
                      + (f" → {res.path}" if res.path else ""))
@@ -743,79 +858,6 @@ def _int(text) -> int:
         return 0
 
 
-# ============================================================ track picker
-class TrackDialog:
-    """Tick the audio and subtitle tracks to keep in one title."""
-
-    def __init__(self, tab, title, drop: set[int]):
-        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem
-        from .mkvedit import lang_name
-        self.title = title
-        self.dlg = d = QDialog(tab)
-        d.setWindowTitle(f"Tracks in title {title.index}")
-        d.resize(620, 480)
-        lay = QVBoxLayout(d)
-        lay.addWidget(QLabel(f"Title {title.index} — {title.duration_str}. Unticked tracks are "
-                             "removed after ripping, without re-encoding anything."))
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Track", "Language", "Details"])
-        self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.items = {}
-        groups = {}
-        for typ, label in (("video", "Video"), ("audio", "Audio"), ("subtitles", "Subtitles")):
-            streams = [s for s in title.tracks if s.type == typ]
-            if not streams:
-                continue
-            top = QTreeWidgetItem([f"{label} ({len(streams)})"])
-            top.setFirstColumnSpanned(True)
-            self.tree.addTopLevelItem(top)
-            groups[typ] = top
-            for n, s in enumerate(streams, 1):
-                it = QTreeWidgetItem([f"{label[:-1] if typ == 'subtitles' else label} {n}",
-                                      lang_name(s.language), s.describe()])
-                if typ != "video":
-                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                    it.setCheckState(0, Qt.CheckState.Unchecked if s.index in drop
-                                     else Qt.CheckState.Checked)
-                    self.items[s.index] = it
-                top.addChild(it)
-            top.setExpanded(True)
-        lay.addWidget(self.tree, 1)
-        row = QHBoxLayout()
-        for text, fn in (("Keep all", lambda: self.set_all(True)),
-                         ("Remove all subtitles", lambda: self.set_type("subtitles", False))):
-            b = QPushButton(text); b.clicked.connect(fn); row.addWidget(b)
-        row.addStretch()
-        lay.addLayout(row)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                              QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
-        lay.addWidget(bb)
-
-    def set_all(self, keep):
-        for it in self.items.values():
-            it.setCheckState(0, Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
-
-    def set_type(self, typ, keep):
-        for s in self.title.tracks:
-            if s.type == typ and s.index in self.items:
-                self.items[s.index].setCheckState(0, Qt.CheckState.Checked if keep
-                                                  else Qt.CheckState.Unchecked)
-
-    def exec(self):
-        from PyQt6.QtWidgets import QDialog
-        if self.dlg.exec() != QDialog.DialogCode.Accepted:
-            return None
-        drop = {i for i, it in self.items.items() if it.checkState(0) != Qt.CheckState.Checked}
-        audio = [s.index for s in self.title.tracks if s.type == "audio"]
-        if audio and all(i in drop for i in audio):
-            QMessageBox.information(self.dlg, "Tracks", "Keeping the first audio track: every "
-                                    "title needs at least one.")
-            drop.discard(audio[0])
-        return drop
-
-
 # ============================================================ audio-only rips
 class AudioDialog:
     """Builds and shows the 'Rip audio' dialog; returns the chosen settings or None."""
@@ -844,7 +886,10 @@ class AudioDialog:
         self.title_combo = QComboBox()
         titles = tab.titles
         default = max(range(len(titles)), key=lambda i: (titles[i].duration, titles[i].size))
-        sel = tab.table.currentRow()
+        cur = tab.tree.currentItem()
+        if cur is not None and cur.parent() is not None:
+            cur = cur.parent()
+        sel = tab.tree.indexOfTopLevelItem(cur) if cur is not None else -1
         if 0 <= sel < len(titles):
             default = sel
         for t in titles:

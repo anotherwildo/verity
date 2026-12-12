@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "verity-ripper"
-version = "1.3.0"
+version = "1.4.0"
 description = "Secure, verified CD, DVD and Blu-ray ripping for Linux (AccurateRip, MusicBrainz, TheDiscDB, FLAC/MKV)"
 readme = "README.md"
 license = {text = "MIT"}
