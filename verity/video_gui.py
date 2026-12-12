@@ -40,6 +40,7 @@ class VideoTab(QWidget):
         self.titles = []
         self.candidates = []
         self.ident = None
+        self.scan_log: list[str] = []
         self.ripper = None
         self.last_result = None
         self.drops: dict[int, set[int]] = {}     # unticked streams, by title
@@ -113,6 +114,11 @@ class VideoTab(QWidget):
         g.addWidget(QLabel("Season"), 3, 2); g.addWidget(self.f_season, 3, 3)
         g.addWidget(QLabel("First episode"), 3, 4); g.addWidget(self.f_first, 3, 5)
         g.addWidget(self.btn_replan, 3, 6)
+        self.btn_tdb = QPushButton("Add to TheDiscDB…")
+        self.btn_tdb.setToolTip("Write the files TheDiscDB's contribution form needs, so this "
+                                "disc is recognised next time (for you and everyone else)")
+        self.btn_tdb.clicked.connect(self.contribute)
+        g.addWidget(self.btn_tdb, 3, 7)
         g.setColumnStretch(1, 1)
         root.addWidget(box)
 
@@ -247,6 +253,7 @@ class VideoTab(QWidget):
             backend = pick_backend(cfg, disc.kind, require=False)
             info = backend.scan(disc)
             cands, errs = identify_disc(cfg, disc, info.titles)
+            self.scan_log = getattr(info, "log", [])
             return disc, backend, info.titles, cands, errs
 
         self.set_busy(True)
@@ -531,6 +538,7 @@ class VideoTab(QWidget):
             return
         self.disc = self.backend = self.ident = None
         self.titles, self.candidates, self.drops = [], [], {}
+        self.scan_log = []
         self.auto = self.showing_result = False
         if self.preview and self.preview.running:
             self.preview.stop()
@@ -637,6 +645,44 @@ class VideoTab(QWidget):
             self.ident.plans[t.index] = p
 
     # ------------------------------------------------------------------ ripping
+    def contribute(self):
+        """Write TheDiscDB contribution files for this disc and open the form."""
+        from .video.contribute import CONTRIBUTE_URL, write_pack
+        if not self.disc or not self.ident:
+            QMessageBox.information(self, "TheDiscDB", "Read a disc first.")
+            return
+        self.read_fields()
+        try:
+            self.collect_plans()
+        except ValueError as exc:
+            QMessageBox.warning(self, "TheDiscDB", str(exc))
+            return
+        if not any(p.kind != "skip" for p in self.ident.plans.values()):
+            QMessageBox.information(self, "TheDiscDB",
+                                    "Name at least the main feature or the episodes first.")
+            return
+        base = self.out_edit.text() or os.path.expanduser("~")
+        name = (self.ident.title or self.disc.label or "disc").replace("/", "-")
+        folder = QFileDialog.getExistingDirectory(self, "Save TheDiscDB files in", base)
+        if not folder:
+            return
+        folder = os.path.join(folder, f"TheDiscDB - {name} - {self.disc.label}")
+        try:
+            files = write_pack(folder, self.disc, self.ident, self.titles, self.scan_log)
+        except OSError as exc:
+            QMessageBox.warning(self, "TheDiscDB", str(exc))
+            return
+        self.say(f"TheDiscDB contribution files written to {folder}")
+        note = "" if self.scan_log else ("\n\nThere's no MakeMKV scan log because this disc "
+                                          "was read with FFmpeg. TheDiscDB's form needs one, "
+                                          "so install MakeMKV and read the disc again.")
+        if QMessageBox.question(
+                self, "TheDiscDB",
+                f"Wrote {len(files)} files to:\n{folder}\n\nREADME.txt there explains the steps. "
+                f"Open TheDiscDB's contribution page now?{note}") == QMessageBox.StandardButton.Yes:
+            QDesktopServices.openUrl(QUrl(CONTRIBUTE_URL))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
     def rip_or_cancel(self):
         if self.ripper:
             self.ripper.cancel()

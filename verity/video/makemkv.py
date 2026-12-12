@@ -91,6 +91,7 @@ class DiscInfo:
     volume: str = ""
     titles: list[VideoTitle] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
+    log: list[str] = field(default_factory=list)      # raw scan output (for TheDiscDB)
 
 
 def parse_info(lines) -> DiscInfo:
@@ -228,6 +229,7 @@ class MakeMKV:
 
         rc = self._run(["info", self._source(disc)], on_line, cancel)
         info = parse_info(lines)
+        info.log = [ln.rstrip("\r\n") for ln in lines if not ln.startswith(("PRGV:", "PRGC:", "PRGT:"))]
         if not info.titles:
             last = "; ".join(info.messages[-3:])
             raise MakeMKVError(f"MakeMKV found no titles (exit {rc}). {last}")

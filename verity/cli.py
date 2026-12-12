@@ -189,6 +189,7 @@ def _video_open(args, cfg, require=True):
     print(f"TheDiscDB hash: {disc.content_hash or '-'}")
     print(f"Scanning titles with {backend.name}…")
     info = backend.scan(disc, cancel=None)
+    args.scan_log = getattr(info, "log", [])
     return disc, backend, info.titles
 
 
@@ -235,6 +236,15 @@ def cmd_video_info(args, cfg):
         for i, c in enumerate(cands):
             print(f"  [{i}] {c.summary()}")
     _print_plan(ident, titles)
+    if args.contribute:
+        from .video.contribute import CONTRIBUTE_URL, write_pack
+        files = write_pack(args.contribute, disc, ident, titles, args.scan_log)
+        print(f"\nTheDiscDB contribution files written to {args.contribute}:")
+        for f in files:
+            print("  " + f)
+        if not args.scan_log:
+            print("  (no MakeMKV scan log: install MakeMKV, TheDiscDB's form needs it)")
+        print(f"Submit them at {CONTRIBUTE_URL} (see README.txt there).")
     return 0
 
 
@@ -249,6 +259,8 @@ def cmd_video_rip(args, cfg):
         cfg.keep_sub_langs = args.keep_subs
     if args.deep_check:
         cfg.video_deep_check = True
+    if args.no_db:
+        cfg.veritydb_url = ""
     disc, backend, titles = _video_open(args, cfg)
     _cands, ident = _video_candidates(args, cfg, disc, titles)
     if args.titles:
@@ -410,7 +422,12 @@ def main(argv=None) -> int:
             s.add_argument("-o", "--output", help="music folder (default: your CD rip folder)")
             s.add_argument("--list", action="store_true", help="only show the titles")
             s.add_argument("--format", choices=["flac"], help=argparse.SUPPRESS)
+        if name == "info":
+            s.add_argument("--contribute", metavar="DIR",
+                           help="write the files TheDiscDB's contribution form needs to DIR")
         if name == "rip":
+            s.add_argument("--no-db", action="store_true",
+                           help="don't check or share checksums with the Verity rip database")
             s.add_argument("--titles", help="comma-separated title numbers to rip")
             s.add_argument("-o", "--output")
             s.add_argument("--deep-check", action="store_true",

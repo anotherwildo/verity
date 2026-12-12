@@ -1068,3 +1068,158 @@ def test_reread_can_be_turned_off(tmp_path, fake_makemkv):
     res = VideoRipper(Config(video_retry_suspicious=False), disc, backend, backend.scan(disc).titles,
                       Identity("Heat", 1995, plans={0: TitlePlan("main")}), str(tmp_path / "out")).run()
     assert res.titles[0].status == "suspicious" and len(res.titles[0].attempts) == 1
+
+
+# ------------------------------------------------------------ Verity rip database
+from verity.video import contribute as tdbc
+from verity.video import veritydb as vdb
+
+
+class FakeDB:
+    """In-process stand-in for the Worker: same request / response shapes."""
+    def __init__(self):
+        self.votes = {}            # (disc, key, hash) -> {install: stream}
+        self.requests = []
+
+    def __call__(self, url, body=None):
+        self.requests.append((url, body))
+        if body is None:
+            path, _, q = url.partition("?")
+            disc, me = path.rsplit("/", 1)[1], q.partition("me=")[2]
+            titles = {}
+            for (d, key, h), who in self.votes.items():
+                n = len([w for w in who if w != me])
+                if d == disc and n:
+                    titles.setdefault(key, {"streams": {}})["streams"][h] = {
+                        "type": who[next(iter(who))]["type"], "count": n}
+            return {"disc_hash": disc, "titles": titles}
+        for t in body["titles"]:
+            for s in t["streams"]:
+                self.votes.setdefault((body["disc_hash"], t["key"], s["hash"]), {})[body["install"]] = s
+        return {"ok": True}
+
+
+def test_veritydb_compare_and_keys():
+    t = vd.VideoTitle(index=3, duration=10, source_file="00800.mpls", segment_map="262")
+    assert vdb.title_key(t) == "00800.mpls|262"
+    v, a1, a2 = (vdb.Stream(0, "video", "v" * 64), vdb.Stream(1, "audio", "a" * 64),
+                 vdb.Stream(2, "audio", "b" * 64))
+    known = {"streams": {"v" * 64: {"count": 2}, "a" * 64: {"count": 1}}}
+    m = vdb.compare(known, [v, a1, a2])
+    assert m.verified and m.video == 2 and m.audio == [1, 0]
+    assert "video matches 2 other rips; audio 1 of 2" in m.describe()
+    assert not vdb.compare(known, [vdb.Stream(0, "video", "x" * 64)]).verified
+    assert vdb.compare({}, [v]).describe() == "not in the database yet"
+
+
+def test_stream_hashes_ignore_tags(tmp_path):
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg/ffprobe not installed")
+    a, b = str(tmp_path / "a.mkv"), str(tmp_path / "b.mkv")
+    base = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1",
+            "-f", "lavfi", "-i", "sine=duration=1", "-map", "0", "-map", "1",
+            "-c:v", "mpeg2video", "-c:a", "mp2", "-metadata:s:a:0", "language=eng"]
+    subprocess.run(base + [a], check=True)
+    subprocess.run(base + ["-metadata", "title=Something else", b], check=True)
+    ha, hb = vdb.stream_hashes(a), vdb.stream_hashes(b)
+    assert [s.type for s in ha] == ["video", "audio"] and ha[1].lang == "eng"
+    assert [s.hash for s in ha] == [s.hash for s in hb]
+
+
+def test_database_match_clears_read_errors(tmp_path, fake_makemkv):
+    server = FakeDB()
+    orig = vdb.VerityDB.__init__
+
+    def init(self, url, install, fetch=None):
+        orig(self, url, install, server)
+    vdb.VerityDB.__init__ = init
+    try:
+        # someone else rips the disc cleanly and shares it
+        backend = _one_title(fake_makemkv, error_runs=[])
+        disc = _bd(tmp_path)
+        cfg1 = Config(veritydb_url="https://db.test", veritydb_submit=True, veritydb_install="other-install")
+        cfg1.save = lambda: None
+        res = VideoRipper(cfg1, disc, backend, backend.scan(disc).titles,
+                          Identity("Heat", 1995, plans={0: TitlePlan("main")}), str(tmp_path / "o1")).run()
+        assert res.titles[0].status == "ok"
+        assert res.titles[0].db == "not in the database yet"
+        sent = server.requests[-1][1]
+        assert sent["disc_hash"] == disc.content_hash and sent["titles"][0]["key"] == "00763.mpls|262"
+        assert {s["type"] for s in sent["titles"][0]["streams"]} == {"video", "audio"}
+        assert "other-install" not in json.dumps(sent["titles"])
+
+        # my copy gives read errors on every read, but the data matches theirs
+        backend = _one_title(fake_makemkv, error_runs=[1, 2, 3])
+        cfg2 = Config(veritydb_url="https://db.test", video_retry_suspicious=False,
+                      veritydb_install="my-install-123")
+        cfg2.save = lambda: None
+        n = len(server.requests)
+        res = VideoRipper(cfg2, disc, backend, backend.scan(disc).titles,
+                          Identity("Heat", 1995, plans={0: TitlePlan("main")}), str(tmp_path / "o2")).run()
+        r = res.titles[0]
+        assert r.status == "ok", (r.problems, r.db)
+        assert r.db.startswith("video matches 1 other rip")
+        assert any("Verity database" in note for note in r.notes)
+        assert all(body is None for _u, body in server.requests[n:])      # sharing is opt-in
+        log = open(res.log_path).read()
+        assert "Verity database" in log and "1 title(s) of this disc known" in log
+    finally:
+        vdb.VerityDB.__init__ = orig
+
+
+def test_database_down_doesnt_stop_rip(tmp_path, fake_makemkv):
+    def down(url, body=None):
+        raise OSError("connection refused")
+    orig = vdb.VerityDB.__init__
+    vdb.VerityDB.__init__ = lambda self, url, install, fetch=None: orig(self, url, install, down)
+    try:
+        backend = _one_title(fake_makemkv, error_runs=[])
+        disc = _bd(tmp_path)
+        cfg = Config(veritydb_url="https://db.test", veritydb_submit=True, veritydb_install="x" * 12)
+        cfg.save = lambda: None
+        res = VideoRipper(cfg, disc, backend, backend.scan(disc).titles,
+                          Identity("Heat", 1995, plans={0: TitlePlan("main")}), str(tmp_path / "o")).run()
+        assert res.titles[0].status == "ok"
+        log = open(res.log_path).read()
+        assert "unavailable (connection refused)" in log and "sharing failed" in log
+    finally:
+        vdb.VerityDB.__init__ = orig
+
+
+# ------------------------------------------------------------ TheDiscDB contribution
+def test_contribution_pack(tmp_path, fake_makemkv):
+    backend = fake_makemkv([
+        {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3},
+        {"index": 1, "source": "00764.mpls", "segments": "274", "disc_seconds": 4, "file_seconds": 4},
+        {"index": 2, "source": "00002.mpls", "segments": "260", "disc_seconds": 1, "file_seconds": 1},
+    ])
+    disc = _bd(tmp_path)
+    info = backend.scan(disc)
+    assert info.log and info.log[0].startswith("MSG:1005") and not any(l.startswith("PRGV") for l in info.log)
+    ident = Identity("Test Show", 2008, is_series=True, plans={
+        0: TitlePlan("episode", "Pilot", 1, 1), 1: TitlePlan("episode", "Cat's in the Bag...", 1, 2),
+        2: TitlePlan("skip")})
+    files = tdbc.write_pack(str(tmp_path / "pack"), disc, ident, info.titles,
+                            info.log + ['DRV:0,2,999,12,"BD-RE PIONEER BDR-XD07","SERIAL123","/dev/sr0"'])
+    names = sorted(os.path.basename(f) for f in files)
+    assert names == ["README.txt", "disc01-summary.txt", "disc01.json", "disc01.txt"]
+    summary = open(tmp_path / "pack" / "disc01-summary.txt").read()
+    assert summary.startswith("Name: Pilot\nSource file name: 00763.mpls\nDuration: 0:00:03\n")
+    assert "Segment Map: 274\nSeason: 1\nEpisode: 2\nType: Episode\n" \
+           "File name: S01.E02.Cat's in the Bag....mkv" in summary
+    assert "00002.mpls" not in summary
+    data = json.load(open(tmp_path / "pack" / "disc01.json"))
+    assert data["ContentHash"] == disc.content_hash and data["Format"] == "Blu-ray"
+    assert data["Titles"][0]["Item"] == {"Title": "Pilot", "Type": "Episode", "Season": "1", "Episode": "1"}
+    assert "Item" not in data["Titles"][2]
+    log = open(tmp_path / "pack" / "disc01.txt").read()
+    assert "SERIAL123" not in log and "PIONEER" not in log and '"***"' in log
+    assert disc.content_hash in open(tmp_path / "pack" / "README.txt").read()
+
+
+def test_contribution_movie_names():
+    ident = Identity("Heat", 1995)
+    assert tdbc.file_name(ident, TitlePlan("main")) == "Heat (1995).mkv"
+    assert tdbc.item(ident, TitlePlan("main")) == {"Title": "Heat", "Type": "MainMovie"}
+    assert tdbc.item(ident, TitlePlan("extra", "Trailer"))["Type"] == "Extra"
+    assert tdbc.hms(3725.4) == "1:02:05" and tdbc.human_size(12947939328) == "12.1 GB"

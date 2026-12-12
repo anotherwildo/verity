@@ -1,0 +1,9 @@
+name = "verity-db"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "verity-db"
+# Paste the id that `npx wrangler d1 create verity-db` prints:
+database_id = "REPLACE_WITH_DATABASE_ID"
