@@ -145,9 +145,11 @@ def plan_text(f: MkvFile) -> str:
                      f"({lang_name(t.language)})" for t in gone)
 
 
-def remux(f: MkvFile, backup: bool = False, progress=lambda frac: None) -> str:
+def remux(f: MkvFile, backup: bool = False, progress=lambda frac: None,
+          records: bool = True) -> str:
     """Write a copy without the unticked tracks and put it in place of the original.
-    Returns the SHA-256 of the new file."""
+    Returns the SHA-256 of the new file (or '' with records=False, where nothing is
+    hashed because the caller does that itself)."""
     exe = mkvmerge_binary()
     if not exe:
         raise EditError("mkvmerge not found. Install mkvtoolnix.")
@@ -186,10 +188,31 @@ def remux(f: MkvFile, backup: bool = False, progress=lambda frac: None) -> str:
     if backup:
         os.replace(f.path, unique_name(f.path + ".orig"))
     os.replace(tmp, f.path)
+    if not records:
+        progress(1.0)
+        return ""
     digest = sha256(f.path)
     update_records(f.path, digest, removed)
     progress(1.0)
     return digest
+
+
+def match_tracks(streams, tracks: list[MkvTrack]) -> dict[int, int]:
+    """Pair the tracks of a ripped file with the streams listed before ripping:
+    {mkv track id: stream index}.  Streams come out in the same order, so pairing goes
+    forward by type and language; a track that can't be paired is left out of the
+    result, and so is always kept.  (Channel counts aren't compared: a disc's metadata
+    and the written track don't always agree on them.)"""
+    mapping, j = {}, 0
+    streams = list(streams)
+    for t in tracks:
+        for k in range(j, len(streams)):
+            s = streams[k]
+            if s.type == t.type and lang_key(s.language) == lang_key(t.language):
+                mapping[t.id] = s.index
+                j = k + 1
+                break
+    return mapping
 
 
 def unique_name(path: str) -> str:

@@ -41,6 +41,7 @@ class TitleResult:
     sha256: str = ""
     out_duration: float = 0.0
     problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
     report: RipReport | None = None
     seconds: float = 0.0
 
@@ -135,8 +136,12 @@ def duration_ok(expected: float, actual: float) -> bool:
 class VideoRipper:
     def __init__(self, cfg: Config, disc: VideoDisc, backend, titles: list[VideoTitle],
                  ident: Identity, out_dir: str, drive_name: str = "",
-                 on_event: Callable[..., None] = lambda kind, **kw: None):
+                 on_event: Callable[..., None] = lambda kind, **kw: None,
+                 drops: dict[int, set[int]] | None = None):
         self.cfg, self.disc, self.backend = cfg, disc, backend
+        # stream indexes (VideoTitle.tracks) to leave out, by title; titles not listed use
+        # the "keep languages" rule from the settings
+        self.drops = drops if drops is not None else default_drops(cfg, titles)
         self.titles, self.ident, self.out_dir = titles, ident, out_dir
         self.drive_name = drive_name
         self.emit = on_event
@@ -160,6 +165,12 @@ class VideoRipper:
         work = os.path.join(self.out_dir, f".verity-tmp-{os.getpid()}")
         started = datetime.now()
         self.cover_path = ""
+        if not self.ident.cover and self.cfg.video_box_art and self.ident.source != "manual":
+            try:
+                from .workflow import fetch_art
+                fetch_art(self.cfg, self.ident)
+            except Exception:
+                pass
         if self.ident.cover and self.cfg.video_box_art:
             os.makedirs(work, exist_ok=True)
             self.cover_path = os.path.join(
@@ -210,6 +221,7 @@ class VideoRipper:
             tr.seconds = time.monotonic() - t0
             return
 
+        self._trim_tracks(title, report.path, tr)
         tr.out_duration, streams = probe(report.path)
         if not streams.get("video"):
             tr.problems.append("no video stream in the output")
@@ -240,6 +252,43 @@ class VideoRipper:
             or any(p.startswith("decode check") for p in tr.problems)
         tr.status = "suspicious" if serious else "ok"
         tr.seconds = time.monotonic() - t0
+
+    def _trim_tracks(self, title: VideoTitle, path: str, tr: TitleResult) -> None:
+        """Remove the audio and subtitle tracks the user unticked (or the language rule
+        leaves out), losslessly with mkvmerge, before the file is checked and hashed."""
+        from .. import mkvedit
+        drops = self.drops.get(title.index)
+        rule_a, rule_s = langs(self.cfg.keep_audio_langs), langs(self.cfg.keep_sub_langs)
+        if not drops and not (not title.tracks and (rule_a or rule_s)):
+            return
+        if not mkvedit.mkvmerge_binary():
+            tr.problems.append("mkvmerge not found, so unwanted tracks were kept")
+            return
+        try:
+            f = mkvedit.read_file(path)
+            if title.tracks:
+                mapping = mkvedit.match_tracks(title.tracks, f.tracks)
+                for t in f.removable:
+                    if mapping.get(t.id) in drops:
+                        t.keep = False
+                unmatched = [t for t in f.removable if t.id not in mapping]
+                if unmatched:
+                    tr.notes.append(f"{len(unmatched)} track(s) couldn't be matched to the "
+                                    "disc's list and were kept")
+            else:
+                mkvedit.keep_languages(f, rule_a, rule_s)
+            gone = [t for t in f.removable if not t.keep]
+            if not gone:
+                return
+            self.emit("progress", index=title.index, phase="trimming", fraction=0)
+            mkvedit.remux(f, False, lambda x: self.emit("progress", index=title.index,
+                                                        phase="trimming", fraction=x),
+                          records=False)
+            na = sum(t.type == "audio" for t in gone)
+            ns = len(gone) - na
+            tr.notes.append(f"removed {na} audio and {ns} subtitle track(s)")
+        except Exception as exc:
+            tr.problems.append(f"couldn't remove tracks: {exc}")
 
     # ------------------------------------------------------------------ outputs
     def _disc_stem(self) -> str:
@@ -298,6 +347,8 @@ class VideoRipper:
                 L.append(f"        {e}")
             if t.sha256:
                 L.append(f"     SHA-256               {t.sha256}")
+            for n in t.notes:
+                L.append(f"     Tracks                {n}")
             L.append(f"     Status                {t.status.capitalize()}"
                      + (f" ({t.message})" if t.problems else ""))
             L.append("")
@@ -308,6 +359,33 @@ class VideoRipper:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(L) + "\n")
         res.log_path = path
+
+
+def langs(text: str) -> set[str]:
+    return {x.strip() for x in (text or "").replace(";", ",").split(",") if x.strip()}
+
+
+def default_drops(cfg: Config, titles: list[VideoTitle]) -> dict[int, set[int]]:
+    """Streams the "keep languages" rule leaves out, for titles whose streams are known.
+    Every title keeps at least one audio stream."""
+    from ..mkvedit import lang_key
+    a = {lang_key(x) for x in langs(cfg.keep_audio_langs)}
+    s = {lang_key(x) for x in langs(cfg.keep_sub_langs)}
+    out = {}
+    for t in titles:
+        if not t.tracks or not (a or s):
+            continue
+        drop = set()
+        for st in t.tracks:
+            if st.type == "audio" and a and lang_key(st.language) not in a:
+                drop.add(st.index)
+            elif st.type == "subtitles" and s and lang_key(st.language) not in s:
+                drop.add(st.index)
+        audio = [st.index for st in t.tracks if st.type == "audio"]
+        if audio and all(i in drop for i in audio):
+            drop.discard(audio[0])
+        out[t.index] = drop
+    return out
 
 
 def pick_backend(cfg: Config, kind: str, require: bool = True):

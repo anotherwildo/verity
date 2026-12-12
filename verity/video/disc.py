@@ -22,6 +22,27 @@ class DiscError(RuntimeError):
 
 
 @dataclass
+class StreamInfo:
+    """One audio or subtitle (or video) stream of a title, as listed before ripping."""
+    index: int                      # position in the title's stream list
+    type: str                       # video | audio | subtitles
+    language: str = "und"           # ISO 639-2 code, e.g. "eng"
+    codec: str = ""                 # e.g. "TrueHD", "DTS-HD MA", "PGS"
+    channels: int = 0
+    description: str = ""           # MakeMKV's line, e.g. "TrueHD Surround 7.1 English"
+    forced: bool = False
+
+    def describe(self) -> str:
+        bits = [self.codec] if self.codec else []
+        if self.channels:
+            bits.append({1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}.get(self.channels,
+                                                                       f"{self.channels} ch"))
+        if self.forced:
+            bits.append("forced")
+        return self.description or ", ".join(bits)
+
+
+@dataclass
 class VideoTitle:
     """One playable title, as a backend sees it."""
     index: int                      # backend's own id (MakeMKV title / DVD title / mpls no.)
@@ -33,6 +54,7 @@ class VideoTitle:
     name: str = ""
     streams: str = ""               # short human summary of video/audio/subtitle tracks
     chapter_times: list[float] = field(default_factory=list)
+    tracks: list[StreamInfo] = field(default_factory=list)     # empty = not known before ripping
 
     @property
     def duration_str(self) -> str:

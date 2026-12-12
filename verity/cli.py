@@ -243,6 +243,10 @@ def cmd_video_rip(args, cfg):
     from .video.ripper import VideoRipper
     if args.output:
         cfg.video_output_dir = args.output
+    if args.keep_audio is not None:
+        cfg.keep_audio_langs = args.keep_audio
+    if args.keep_subs is not None:
+        cfg.keep_sub_langs = args.keep_subs
     if args.deep_check:
         cfg.video_deep_check = True
     disc, backend, titles = _video_open(args, cfg)
@@ -400,9 +404,9 @@ def main(argv=None) -> int:
                            help="get track names from MusicBrainz (DVD/Blu-ray releases)")
             s.add_argument("--release", type=int, default=0)
             s.add_argument("--skip", help="comma-separated chapter numbers to leave out")
-            s.add_argument("--keep", choices=["auto", "flac", "original"], default="auto",
+            s.add_argument("--keep", choices=["auto", "flac", "original", "wav"], default="auto",
                            help="auto: FLAC for lossless audio, original format (.mka) for "
-                                "lossy audio; flac / original: always that")
+                                "lossy audio; flac / original / wav: always that")
             s.add_argument("-o", "--output", help="music folder (default: your CD rip folder)")
             s.add_argument("--list", action="store_true", help="only show the titles")
             s.add_argument("--format", choices=["flac"], help=argparse.SUPPRESS)
@@ -411,6 +415,10 @@ def main(argv=None) -> int:
             s.add_argument("-o", "--output")
             s.add_argument("--deep-check", action="store_true",
                            help="decode every file with FFmpeg to look for errors")
+            s.add_argument("--keep-audio", metavar="LANGS",
+                           help="audio languages to keep, e.g. eng,jpn (default: settings)")
+            s.add_argument("--keep-subs", metavar="LANGS",
+                           help="subtitle languages to keep, e.g. eng (default: settings)")
             s.add_argument("--cover", help="use this image as the box art")
             s.add_argument("--no-art", action="store_true", help="don't fetch or save box art")
     args = p.parse_args(argv)

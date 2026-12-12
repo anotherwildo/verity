@@ -70,6 +70,16 @@ Video DVDs and Blu-rays use strong error correction, so a read is either exact o
 outright. There is no AccurateRip for video: **Verified OK** means no read or hash errors,
 the length matches the disc, and (with *Decode check*) every frame decodes.
 
+### Audio and subtitle tracks
+
+The **Audio / subtitles** column shows how many tracks each title keeps (for example
+`2/5 audio · 1/9 subs`). Click it to tick the tracks you want. **Languages…** sets the
+languages to keep for every title (for example audio `eng, jpn`, subtitles `eng`), and each
+title can still be changed on its own. Verity asks MakeMKV for every track, then removes
+the unticked ones losslessly with mkvmerge before the file is checked and hashed. With the
+FFmpeg backend the track list isn't known until a title is ripped, so the language rule is
+applied then. In a terminal: `verity video rip --keep-audio eng --keep-subs eng`.
+
 ### Audio only: concert discs, Blu-ray Pure Audio, music DVDs
 
 **Rip audio…** (or `verity video audio`) saves one title's audio as FLAC files, one per
@@ -135,6 +145,19 @@ verity video rip --titles 1,2,3 --deep-check
 verity video rip --path ~/backups/MOVIE_DISC --movie --name "Heat" --year 1995
 ```
 
+## Automatic mode
+
+In **Options → Automation**:
+
+- **Notice inserted discs** (on by default): when a disc goes in, Verity switches to the
+  right tab and reads it. Audio CDs go to *Audio CD*, DVDs and Blu-rays to *DVD / Blu-ray*.
+- **Clear the window when a disc is ejected** (on by default): the previous disc's details
+  disappear as soon as it comes out. A finished rip stays on screen until the next disc.
+- **Rip automatically**, separately for audio CDs and for DVDs / Blu-rays: *Off*, *When
+  the disc is recognised* (MusicBrainz/GnuDB for CDs, TheDiscDB for video), or *Always*.
+  CDs are only ripped automatically once the drive's read offset is confirmed. Combined
+  with *Eject when done*, you can feed discs one after another without touching the mouse.
+
 ## Removing audio and subtitle tracks
 
 The **Tracks** tab opens MKV files you've already ripped (a few files, or a whole folder
@@ -147,6 +170,13 @@ Nothing is re-encoded: `mkvmerge` (from mkvtoolnix) copies the kept tracks, chap
 tags into a new file that replaces the original, or keeps the original as `.orig` if you
 ask. If the default track is removed, the first kept one becomes the default. For files
 Verity ripped, the disc's `.sha256` file is updated and the change is noted in its log.
+
+## FLAC compression
+
+FLAC is lossless at every compression level: the decoded audio is bit-for-bit identical.
+The level (Options → Files, default 8, the highest) only trades encoding time for file
+size. CDs can also be saved as WAV or as FLAC + WAV (the *Format* box), and audio from
+DVDs and Blu-rays as WAV (*Save as* in **Rip audio…**).
 
 ## Appearance
 
@@ -285,3 +315,8 @@ chroots, e.g. `fedora-45-x86_64` and `fedora-rawhide-x86_64`), copy your API tok
 add a repository variable `COPR_PROJECT` set to `anotherwildo/apps`.
 
 MIT licensed.
+
+## Support
+
+Verity is free. If it's useful to you, you can support its development through
+**Help → Support Verity…** or [PayPal](https://www.paypal.com/qrcodes/p2pqrc/K5AKVLJ6QAYEN).

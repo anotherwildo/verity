@@ -15,10 +15,10 @@ from PyQt6.QtWidgets import (
 from .config import Config
 from .gui import STATUS_COLORS, Worker, start_worker
 
-(C_RIP, C_TITLE, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_STATUS,
- C_SHA) = range(11)
+(C_RIP, C_TITLE, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_TRACKS, C_STATUS,
+ C_SHA) = range(12)
 HEADERS = ["", "Title", "Length", "Size", "Source", "Rip as", "Season", "Ep.", "Name",
-           "Status", "SHA-256"]
+           "Audio / subtitles", "Status", "SHA-256"]
 AS_KINDS = ["main", "episode", "extra", "skip"]
 AS_LABELS = ["Main feature", "Episode", "Extra", "Skip"]
 BACKENDS = ["auto", "makemkv", "ffmpeg"]
@@ -36,6 +36,9 @@ class VideoTab(QWidget):
         self.ident = None
         self.ripper = None
         self.last_result = None
+        self.drops: dict[int, set[int]] = {}     # unticked streams, by title
+        self.auto = False                        # this disc was read automatically
+        self.showing_result = False
         self._build()
         self.refresh_drives()
         self.show_capabilities()
@@ -135,11 +138,15 @@ class VideoTab(QWidget):
         self.btn_open.setEnabled(False); self.btn_open.clicked.connect(self.open_result)
         self.btn_rip = QPushButton(QIcon.fromTheme("media-record"), "Rip")
         self.btn_rip.clicked.connect(self.rip_or_cancel)
+        self.btn_langs = QPushButton("Languages…")
+        self.btn_langs.setToolTip("Which audio and subtitle languages to keep, for every title")
+        self.btn_langs.clicked.connect(self.edit_languages)
         self.btn_audio = QPushButton(QIcon.fromTheme("audio-x-generic"), "Rip audio…")
         self.btn_audio.setToolTip("Save a concert or music title's audio as FLAC tracks, "
                                   "one per chapter")
         self.btn_audio.clicked.connect(self.rip_audio)
-        for w in (QLabel("Save to"), self.out_edit, b, self.chk_deep, self.chk_nfo, self.btn_key,
+        for w in (QLabel("Save to"), self.out_edit, b, self.chk_deep, self.chk_nfo, self.btn_langs,
+                  self.btn_key,
                   self.btn_open, self.btn_audio, self.btn_rip):
             row.addWidget(w)
         root.addLayout(row)
@@ -199,11 +206,13 @@ class VideoTab(QWidget):
         return self.drives[i] if 0 <= i < len(self.drives) else None
 
     # ------------------------------------------------------------------ reading
-    def read_disc(self):
+    def read_disc(self, auto: bool = False):
         d = self.current_drive()
         if not d:
             QMessageBox.information(self, "Read disc", "No optical drive found.")
             return
+        self.clear()
+        self.auto = auto
         self._scan(d.device, "")
 
     def open_folder_backup(self):
@@ -246,7 +255,11 @@ class VideoTab(QWidget):
         for c in self.candidates:
             self.match_combo.addItem(c.summary() if c.source != "manual" else "Manual / guessed")
         self.match_combo.blockSignals(False)
+        from .video.ripper import default_drops
+        self.drops = default_drops(self.cfg, self.titles)
         self.on_match_changed(0)
+        if self.auto:
+            self.maybe_auto_rip()
 
     def on_match_changed(self, i):
         if not (0 <= i < len(self.candidates)):
@@ -336,6 +349,109 @@ class VideoTab(QWidget):
             if plan.source:
                 name.setToolTip(f"from {plan.source}")
             self.table.setItem(r, C_NAME, name)
+            btn = QPushButton(self.tracks_text(t))
+            btn.setFlat(True)
+            btn.setToolTip("Choose which audio and subtitle tracks to keep in this title")
+            btn.clicked.connect(lambda _c=False, title=t: self.edit_tracks(title))
+            self.table.setCellWidget(r, C_TRACKS, btn)
+
+    # ------------------------------------------------------------------ audio / subtitle tracks
+    def tracks_text(self, t) -> str:
+        from .video.ripper import langs
+        if not t.tracks:
+            rule = ", ".join(sorted(langs(self.cfg.keep_audio_langs) | langs(self.cfg.keep_sub_langs)))
+            return f"after rip: keep {rule}" if rule else "all (listed after rip)"
+        drop = self.drops.get(t.index, set())
+        a = [s for s in t.tracks if s.type == "audio"]
+        s_ = [s for s in t.tracks if s.type == "subtitles"]
+        ka = sum(x.index not in drop for x in a)
+        ks = sum(x.index not in drop for x in s_)
+        return f"{ka}/{len(a)} audio · {ks}/{len(s_)} subs"
+
+    def refresh_tracks_column(self):
+        for r, t in enumerate(self.titles):
+            w = self.table.cellWidget(r, C_TRACKS)
+            if w:
+                w.setText(self.tracks_text(t))
+
+    def edit_tracks(self, title):
+        if not title.tracks:
+            QMessageBox.information(
+                self, "Tracks",
+                "This disc's track list isn't known before ripping with the FFmpeg backend. "
+                "The languages set under Languages… are applied after each title is ripped.")
+            return
+        result = TrackDialog(self, title, self.drops.get(title.index, set())).exec()
+        if result is not None:
+            self.drops[title.index] = result
+            self.refresh_tracks_column()
+
+    def edit_languages(self):
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+        from .video.ripper import default_drops
+        d = QDialog(self); d.setWindowTitle("Languages to keep")
+        lay = QVBoxLayout(d)
+        note = QLabel("Audio and subtitle tracks in other languages are left out of every "
+                      "title (you can still change single titles with their track button). "
+                      "Use ISO codes such as eng, jpn, fre, spa. Leave a box empty to keep "
+                      "every language. Each title always keeps at least one audio track.")
+        note.setWordWrap(True); lay.addWidget(note)
+        form = QFormLayout()
+        fa = QLineEdit(self.cfg.keep_audio_langs); fa.setPlaceholderText("e.g. eng, jpn")
+        fs = QLineEdit(self.cfg.keep_sub_langs); fs.setPlaceholderText("e.g. eng")
+        form.addRow("Audio", fa); form.addRow("Subtitles", fs)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                              QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); lay.addWidget(bb)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.cfg.keep_audio_langs, self.cfg.keep_sub_langs = fa.text().strip(), fs.text().strip()
+        self.cfg.save()
+        self.drops = default_drops(self.cfg, self.titles)
+        self.refresh_tracks_column()
+
+    # ------------------------------------------------------------------ clearing / automation
+    def clear(self):
+        """Forget the disc that was in the drive."""
+        if self.ripper:
+            return
+        self.disc = self.backend = self.ident = None
+        self.titles, self.candidates, self.drops = [], [], {}
+        self.auto = self.showing_result = False
+        self.table.setRowCount(0)
+        self.match_combo.blockSignals(True); self.match_combo.clear()
+        self.match_combo.blockSignals(False)
+        self.f_title.clear(); self.f_year.setValue(0); self.f_season.setValue(1)
+        self.f_first.setValue(1)
+        self.disc_label.setText("No disc read yet.")
+        self.show_art()
+        self.progress.setRange(0, 100); self.progress.setValue(0)
+
+    def last_result_shown(self) -> bool:
+        """A finished rip is on screen (kept until the next disc is read)."""
+        return self.showing_result
+
+    def select_drive(self, device: str):
+        for i, d in enumerate(self.drives):
+            if d.device == device:
+                self.drive_combo.setCurrentIndex(i)
+                return
+
+    def maybe_auto_rip(self):
+        mode = self.cfg.auto_rip_video
+        self.auto = False
+        if mode == "off" or not self.ident or self.ripper:
+            return
+        if getattr(self.backend, "blocked", ""):
+            self.say("Auto-rip skipped: " + self.backend.blocked)
+            return
+        if mode == "matched" and self.ident.source != "TheDiscDB":
+            self.say("Auto-rip skipped: TheDiscDB doesn't know this disc. Check the titles "
+                     "and press Rip.")
+            return
+        self.say("Auto-rip: starting.")
+        self.start_rip(auto=True)
 
     def search_tmdb(self):
         from .video.identify import tmdb_search
@@ -413,26 +529,36 @@ class VideoTab(QWidget):
         else:
             self.start_rip()
 
-    def start_rip(self):
+    def start_rip(self, auto: bool = False):
         from .video.ripper import VideoRipper
+
+        def warn(msg, info=False):
+            if auto:
+                self.say("Auto-rip skipped: " + msg)
+            elif info:
+                QMessageBox.information(self, "Rip", msg)
+            else:
+                QMessageBox.warning(self, "Rip", msg)
         if not self.disc or not self.ident:
-            QMessageBox.information(self, "Rip", "Insert a DVD or Blu-ray and press Read disc.")
+            warn("Insert a DVD or Blu-ray and press Read disc.", True)
             return
         self.read_fields()
         try:
             self.collect_plans()
         except ValueError as exc:
-            QMessageBox.warning(self, "Rip", str(exc))
+            warn(str(exc))
             return
         if getattr(self.backend, "blocked", ""):
-            QMessageBox.warning(self, "Rip", self.backend.blocked)
+            warn(self.backend.blocked)
             return
         chosen = [t for t in self.titles if self.ident.plans[t.index].kind != "skip"]
         if not chosen:
-            QMessageBox.information(self, "Rip", "Tick at least one title.")
+            warn("Tick at least one title.", True)
             return
+        if not self.ident.title and auto and self.disc:
+            self.ident.title = self.disc.best_name
         if not self.ident.title:
-            QMessageBox.warning(self, "Rip", "Enter the movie or show title first.")
+            warn("Enter the movie or show title first.")
             return
         self.cfg.video_output_dir = self.out_edit.text().strip() or self.cfg.video_output_dir
         self.cfg.video_deep_check = self.chk_deep.isChecked()
@@ -447,7 +573,9 @@ class VideoTab(QWidget):
         worker = Worker(lambda: self.ripper.run())
         self.ripper = VideoRipper(self.cfg, self.disc, self.backend, self.titles, self.ident,
                                   self.cfg.video_output_dir, d.label if d and self.disc.device else "",
-                                  on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw))
+                                  on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw),
+                                  drops=self.drops)
+        self.rip_was_auto = auto
         worker.rip_event.connect(self.on_rip_event)
         self.set_busy(True, ripping=True)
         self.say(f"Ripping {len(chosen)} title(s) with {self.backend.name}…")
@@ -497,6 +625,7 @@ class VideoTab(QWidget):
     def on_audio_done(self, res):
         self.ripper = None
         self.set_busy(False)
+        self.showing_result = True
         if res.cancelled:
             self.say("Cancelled.")
             return
@@ -538,12 +667,14 @@ class VideoTab(QWidget):
             self.table.item(r, C_SHA).setText(res.sha256[:16] + "…" if res.sha256 else "")
             self.table.item(r, C_SHA).setToolTip(res.sha256)
             self.say(f"Title {t.index}: {res.status}" + (f" — {res.message}" if res.problems else "")
+                     + (f" ({'; '.join(res.notes)})" if res.notes else "")
                      + (f" → {res.path}" if res.path else ""))
 
     def on_rip_done(self, res):
         self.ripper = None
         self.set_busy(False)
         self.last_result = res
+        self.showing_result = True
         self.btn_open.setEnabled(bool(res.base_dir and os.path.isdir(res.base_dir)))
         if res.cancelled:
             self.say("Rip cancelled.")
@@ -554,6 +685,8 @@ class VideoTab(QWidget):
         self.progress.setValue(100)
         if self.cfg.eject_when_done and self.disc and self.disc.device:
             self.eject()
+        if getattr(self, "rip_was_auto", False):
+            return                      # no dialog to dismiss when ripping hands-free
         box = QMessageBox(QMessageBox.Icon.Information if res.all_ok else QMessageBox.Icon.Warning,
                           "Rip finished", summary + ".", parent=self)
         if res.log_path:
@@ -610,6 +743,79 @@ def _int(text) -> int:
         return 0
 
 
+# ============================================================ track picker
+class TrackDialog:
+    """Tick the audio and subtitle tracks to keep in one title."""
+
+    def __init__(self, tab, title, drop: set[int]):
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem
+        from .mkvedit import lang_name
+        self.title = title
+        self.dlg = d = QDialog(tab)
+        d.setWindowTitle(f"Tracks in title {title.index}")
+        d.resize(620, 480)
+        lay = QVBoxLayout(d)
+        lay.addWidget(QLabel(f"Title {title.index} — {title.duration_str}. Unticked tracks are "
+                             "removed after ripping, without re-encoding anything."))
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Track", "Language", "Details"])
+        self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.items = {}
+        groups = {}
+        for typ, label in (("video", "Video"), ("audio", "Audio"), ("subtitles", "Subtitles")):
+            streams = [s for s in title.tracks if s.type == typ]
+            if not streams:
+                continue
+            top = QTreeWidgetItem([f"{label} ({len(streams)})"])
+            top.setFirstColumnSpanned(True)
+            self.tree.addTopLevelItem(top)
+            groups[typ] = top
+            for n, s in enumerate(streams, 1):
+                it = QTreeWidgetItem([f"{label[:-1] if typ == 'subtitles' else label} {n}",
+                                      lang_name(s.language), s.describe()])
+                if typ != "video":
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(0, Qt.CheckState.Unchecked if s.index in drop
+                                     else Qt.CheckState.Checked)
+                    self.items[s.index] = it
+                top.addChild(it)
+            top.setExpanded(True)
+        lay.addWidget(self.tree, 1)
+        row = QHBoxLayout()
+        for text, fn in (("Keep all", lambda: self.set_all(True)),
+                         ("Remove all subtitles", lambda: self.set_type("subtitles", False))):
+            b = QPushButton(text); b.clicked.connect(fn); row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                              QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+
+    def set_all(self, keep):
+        for it in self.items.values():
+            it.setCheckState(0, Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
+
+    def set_type(self, typ, keep):
+        for s in self.title.tracks:
+            if s.type == typ and s.index in self.items:
+                self.items[s.index].setCheckState(0, Qt.CheckState.Checked if keep
+                                                  else Qt.CheckState.Unchecked)
+
+    def exec(self):
+        from PyQt6.QtWidgets import QDialog
+        if self.dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        drop = {i for i, it in self.items.items() if it.checkState(0) != Qt.CheckState.Checked}
+        audio = [s.index for s in self.title.tracks if s.type == "audio"]
+        if audio and all(i in drop for i in audio):
+            QMessageBox.information(self.dlg, "Tracks", "Keeping the first audio track: every "
+                                    "title needs at least one.")
+            drop.discard(audio[0])
+        return drop
+
+
 # ============================================================ audio-only rips
 class AudioDialog:
     """Builds and shows the 'Rip audio' dialog; returns the chosen settings or None."""
@@ -618,7 +824,8 @@ class AudioDialog:
              ("surround", "Prefer surround")]
     KEEP = [("auto", "FLAC for lossless audio, original format for lossy audio"),
             ("flac", "Always FLAC"),
-            ("original", "Always the original format (.mka)")]
+            ("original", "Always the original format (.mka)"),
+            ("wav", "Always WAV (uncompressed)")]
 
     def __init__(self, tab: "VideoTab"):
         from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout)
