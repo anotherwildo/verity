@@ -50,6 +50,7 @@ class Config:
     rip_htoa: bool = True                # rip hidden audio before track 1 when present
     accuraterip: bool = True
     use_gnudb: bool = True
+    discogs_token: str = ""              # optional, for searching Discogs by name
     embed_cover: bool = True
     cover_size: str = "500"              # 250 | 500 | 1200 | full
     save_cover_file: bool = True

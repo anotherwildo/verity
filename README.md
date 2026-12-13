@@ -15,8 +15,8 @@ full extraction log.
 | Test & Copy | Each track is read twice and the CRC32 values compared. If they differ, Verity keeps re-reading until two reads match (up to the limit you set) |
 | AccurateRip | AccurateRip v1 and v2 checksums are compared with the online database across every pressing, and the confidence is shown |
 | Drive offset | Looked up automatically in AccurateRip's drive list and remembered per drive |
-| Metadata | MusicBrainz exact disc-ID lookup with TOC fuzzy fallback, then GnuDB if MusicBrainz has no match. Tags can be edited before ripping |
-| Cover art | Fetched from the Cover Art Archive, embedded in the files and saved as `cover.jpg` |
+| Metadata | MusicBrainz exact disc-ID lookup with TOC fuzzy fallback, then GnuDB if MusicBrainz has no match. **Search…** finds a release by artist and album on MusicBrainz and (with a free personal token) Discogs, or takes a pasted Discogs release link. Tags can be edited before ripping |
+| Cover art | From the Cover Art Archive, else Discogs, iTunes or Deezer; embedded in the files and saved as `cover.jpg`. **Find cover** can also open a Google Images search: copy a cover there and paste it, or drag it onto the cover box |
 | Output | FLAC (encoded with `--verify`, then decoded again and CRC-checked against the rip), WAV (with ID3 tags, like EAC/foobar2000), or both |
 | Gap detection | `cdrdao read-toc` scans the disc's sub-channel for pre-gaps (index 00) and index marks; they go into the cue sheet and log |
 | Hidden track (HTOA) | Audio hidden before track 1 is ripped to `00 - Hidden Track One Audio`, with Test & Copy. If it's only silence it's dropped and recorded as a `PREGAP` |

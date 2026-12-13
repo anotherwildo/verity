@@ -457,3 +457,124 @@ def test_paranoia_reader_command_lines(monkeypatch, tmp_path):
     assert res.tracks[0].files and res.tracks[1].stats[0].events["correction"] == 1
     for t in res.tracks:
         assert t.copy_crc == rp.crc32(fake.true_pcm(t.track))
+
+
+# ---------------------------------------------------------------- finding CDs by name, covers
+from verity import metadata as md  # noqa: E402
+
+
+def _mb_release(rid, n):
+    return {"id": rid, "title": "Kind of Blue", "date": "1997", "country": "US",
+            "artist-credit": [{"name": "Miles Davis", "artist": {"id": "a1"}}],
+            "label-info": [{"label": {"name": "Columbia"}, "catalog-number": "CK 64935"}],
+            "release-group": {"id": "rg1"},
+            "media": [{"position": 1, "discs": [], "tracks": [
+                {"id": f"t{i}", "title": f"Song {i}", "recording": {"id": f"r{i}"}} for i in range(n)]}]}
+
+
+def test_musicbrainz_search_by_name():
+    toc = make_toc([20000] * 5)
+    urls = []
+
+    def fetch(url, headers=None):
+        urls.append(url)
+        if "/release?" in url:
+            return {"releases": [{"id": "good"}, {"id": "wrong-count"}]}
+        return _mb_release(url.split("/release/")[1].split("?")[0], 5 if "good" in url else 9)
+    found = md.musicbrainz_search(toc, "Miles Davis", "Kind of Blue", fetch, pause=0)
+    assert [m.mb_release_id for m in found] == ["good"]
+    assert found[0].album == "Kind of Blue" and found[0].tracks[4].title == "Song 4"
+    assert "tracks%3A5" in urls[0] and "Miles+Davis" in urls[0]
+
+
+DISCOGS = {"id": 249504, "title": "Kind Of Blue", "year": 1997, "released": "1997-00-00",
+           "country": "US", "styles": ["Modal"], "genres": ["Jazz"],
+           "artists": [{"name": "Miles Davis (2)", "join": ""}],
+           "labels": [{"name": "Columbia", "catno": "CK 64935"}],
+           "identifiers": [{"type": "Barcode", "value": "0 7464-64935-2 3"}],
+           "images": [{"type": "secondary", "uri": "https://i.discogs.com/back.jpg"},
+                      {"type": "primary", "uri": "https://i.discogs.com/front.jpg"}],
+           "tracklist": [{"position": "1", "title": "So What", "type_": "track"},
+                         {"position": "", "title": "Bonus", "type_": "heading"},
+                         {"position": "2", "title": "Freddie Freeloader", "type_": "track",
+                          "artists": [{"name": "Miles Davis Sextet"}]}]}
+
+
+def test_discogs_release_and_links():
+    toc = make_toc([20000] * 2)
+    assert md.discogs_release_id("https://www.discogs.com/release/249504-Miles-Davis-Kind-Of-Blue") == 249504
+    assert md.discogs_release_id("[r249504]") == 249504 and md.discogs_release_id("249504") == 249504
+    seen = {}
+
+    def fetch(url, headers=None):
+        seen["url"], seen["headers"] = url, headers
+        return DISCOGS
+    m = md.discogs_release(249504, toc, "", fetch)
+    assert (m.album, m.album_artist, m.date, m.genre, m.label, m.catalog, m.barcode) == (
+        "Kind Of Blue", "Miles Davis", "1997", "Modal", "Columbia", "CK 64935", "074646493523")
+    assert [t.title for t in m.tracks] == ["So What", "Freddie Freeloader"]
+    assert m.tracks[1].artist == "Miles Davis Sextet" and m.extra_cover_url.endswith("front.jpg")
+    assert seen["headers"] == {}
+    found, errors = md.search_by_name(toc, "", "https://www.discogs.com/release/249504", "", fetch)
+    assert found[0].source == "Discogs" and not errors
+
+
+def test_discogs_multi_disc_picks_matching_disc():
+    rel = dict(DISCOGS, tracklist=[{"position": f"1-{i}", "title": f"A{i}"} for i in range(1, 4)]
+               + [{"position": f"2-{i}", "title": f"B{i}"} for i in range(1, 6)])
+    m = md.discogs_release(1, make_toc([20000] * 5), "", lambda u, h=None: rel)
+    assert m.disc_number == 2 and m.disc_total == 2 and m.tracks[0].title == "B1"
+
+
+def test_discogs_search_needs_token():
+    toc = make_toc([20000] * 2)
+    with pytest.raises(md.LookupError_):
+        md.discogs_search(toc, "Miles Davis", "Kind of Blue", "")
+
+    def fetch(url, headers=None):
+        assert headers == {"Authorization": "Discogs token=tok"}
+        if "database/search" in url:
+            assert "release_title=Kind+of+Blue" in url and "format=CD" in url
+            return {"results": [{"id": 249504}]}
+        return DISCOGS
+    assert [m.album for m in md.discogs_search(toc, "Miles Davis", "Kind of Blue", "tok", fetch)] == ["Kind Of Blue"]
+
+
+def test_cover_fallbacks():
+    meta = AlbumMeta(album="Kind of Blue", album_artist="Miles Davis", source="GnuDB")
+    jpeg = (b"\xff\xd8\xff" + b"x" * 10, "image/jpeg")
+
+    def fetch(url, headers=None):
+        if "itunes" in url:
+            return {"results": [{"collectionName": "Something Else", "artistName": "X"},
+                                {"collectionName": "Kind of Blue (Legacy Edition)", "artistName": "Miles Davis",
+                                 "artworkUrl100": "https://is1.mzstatic.com/a/100x100bb.jpg"}]}
+        return {"data": []}
+    got = []
+    src = md.fetch_cover_anywhere(meta, fetch=fetch, get_image=lambda u: got.append(u) or jpeg)
+    assert src == "iTunes" and got == ["https://is1.mzstatic.com/a/1200x1200bb.jpg"] and meta.cover == jpeg[0]
+    meta2 = AlbumMeta(album="Kind of Blue", album_artist="Miles Davis", extra_cover_url="https://i.discogs.com/f.jpg")
+    assert md.fetch_cover_anywhere(meta2, fetch=fetch, get_image=lambda u: jpeg) == "Discogs"
+    deez = AlbumMeta(album="Kind of Blue", album_artist="Miles Davis")
+    assert md.fetch_cover_anywhere(deez, fetch=lambda u, h=None: {"results": []} if "itunes" in u else
+                                   {"data": [{"title": "Kind of Blue", "cover_xl": "https://d/x.jpg"}]},
+                                   get_image=lambda u: jpeg) == "Deezer"
+    assert md.fetch_cover_anywhere(AlbumMeta.blank(make_toc([20000])), fetch=fetch, get_image=lambda u: jpeg) == ""
+
+
+def test_gui_fills_tags_from_lookup(monkeypatch, tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from PyQt6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from verity import gui
+    w = gui.MainWindow()
+    w.toc = make_toc([20000] * 2)
+    album = AlbumMeta(album="Kind Of Blue", album_artist="Miles Davis", source="MusicBrainz",
+                      tracks=[TrackMeta("So What", "Miles Davis"), TrackMeta("Freddie Freeloader", "Miles Davis")])
+    monkeypatch.setattr(w, "find_cover", lambda a: None)
+    monkeypatch.setattr(w, "maybe_auto_rip", lambda: None)
+    w.on_lookup(([album], []))
+    assert w.f_album.text() == "Kind Of Blue" and w.f_artist.text() == "Miles Davis"
+    assert w.table.item(0, gui.COL_TITLE).text() == "So What"
+    w.close()

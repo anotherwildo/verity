@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.6.1
+%global fallback_version 1.6.2
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -68,6 +68,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Sun Dec 13 2026 anotherwildo - 1.6.2-1
+- Fix: CD tags and covers found by MusicBrainz / GnuDB weren't filled in
+- Search… finds CDs by artist and album (MusicBrainz, Discogs) or a Discogs link
+- Covers from Discogs, iTunes and Deezer when the Cover Art Archive has none; paste or drag a cover
+- Includes the 1.6.1 changes (Options menu, Play, eject, renaming, video box art)
+
 * Sat Dec 12 2026 anotherwildo - 1.6.1-1
 - Options menu in the menu bar, with the automation switches and auto-rip choices
 - Play uses the desktop's default video player (Dragon Player, VLC, mpv…) and reports errors
