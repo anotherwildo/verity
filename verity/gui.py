@@ -186,7 +186,7 @@ class OptionsDialog(QDialog):
         self.auto_detect = QCheckBox("Notice inserted discs, open the right tab and read them")
         self.auto_detect.setChecked(cfg.auto_detect_media)
         self.clear_eject = QCheckBox("Clear the window when a disc is ejected "
-                                     "(finished results stay until the next disc)")
+                                     "(the log and Open folder stay)")
         self.clear_eject.setChecked(cfg.clear_on_eject)
         self.auto_cd = QComboBox(); self.auto_video = QComboBox()
         for combo, cur in ((self.auto_cd, cfg.auto_rip_cd), (self.auto_video, cfg.auto_rip_video)):
@@ -201,9 +201,19 @@ class OptionsDialog(QDialog):
         self.retry_video = QCheckBox("Re-rip DVD/Blu-ray titles that had read errors and compare "
                                      "(like test & copy)")
         self.retry_video.setChecked(cfg.video_retry_suspicious)
+        from .video.player import PLAYER_NAMES, PLAYERS, default_video_app
+        self.player_combo = QComboBox()
+        app = default_video_app()
+        for k in PLAYERS:
+            text = PLAYER_NAMES[k] + (f" ({app[0]})" if k == "system" and app else "")
+            self.player_combo.addItem(text, k)
+        self.player_combo.setCurrentIndex(max(0, PLAYERS.index(cfg.video_player)
+                                              if cfg.video_player in PLAYERS else 0))
+        self.player_combo.setToolTip("Used by ▶ Play in the DVD / Blu-ray tab")
         self.retry_video.setToolTip("If a second read gives identical data and one read was "
                                     "clean, the title is marked Verified OK.")
         f.addRow(self.retry_video)
+        f.addRow("Video player for ▶ Play", self.player_combo)
         f.addRow("Rip audio CDs automatically", self.auto_cd)
         f.addRow("Rip DVDs / Blu-rays automatically", self.auto_video)
         lay.addWidget(g)
@@ -259,6 +269,7 @@ class OptionsDialog(QDialog):
         c.cover_size = self.cover_size.currentText()
         c.auto_detect_media = self.auto_detect.isChecked()
         c.video_retry_suspicious = self.retry_video.isChecked()
+        c.video_player = self.player_combo.currentData() or "system"
         c.veritydb_url = self.db_url.text().strip()
         c.veritydb_submit = self.db_submit.isChecked()
         c.clear_on_eject = self.clear_eject.isChecked()
@@ -438,6 +449,7 @@ class MainWindow(QMainWindow):
         bottom.setStretchFactor(self.out_edit, 1)
         root.addLayout(bottom)
 
+        self._build_options_menu()
         view = self.menuBar().addMenu("&View")
         theme_menu = view.addMenu("Theme")
         from PyQt6.QtGui import QActionGroup
@@ -738,10 +750,9 @@ class MainWindow(QMainWindow):
         if kind_of == "removed":
             self.say("Disc ejected.")
             if self.cfg.clear_on_eject:
-                if not self.showing_result:
-                    self.clear_cd()
-                if not self.video_tab.last_result_shown():
-                    self.video_tab.clear()
+                # The disc's details go; the log and Open folder stay for the finished rip.
+                self.clear_cd()
+                self.video_tab.clear()
             return
         if not self.cfg.auto_detect_media:
             return
@@ -1056,6 +1067,53 @@ class MainWindow(QMainWindow):
         dlg = OptionsDialog(self.cfg, self)
         if dlg.exec():
             dlg.apply(); self.cfg.save()
+            self._sync_options_menu()
+
+    def _build_options_menu(self):
+        """Options in the menu bar: everything is in the Settings dialog, and the switches
+        people change most are right in the menu."""
+        from PyQt6.QtGui import QActionGroup, QKeySequence
+        m = self.menuBar().addMenu("&Options")
+        settings = QAction(QIcon.fromTheme("configure"), "Settings…", self)
+        settings.setShortcut(QKeySequence("Ctrl+,"))
+        settings.triggered.connect(self.show_options)
+        m.addAction(settings)
+        m.addSeparator()
+        self.act_detect = QAction("Notice inserted discs and read them", self, checkable=True)
+        self.act_detect.toggled.connect(lambda on: self._set_opt("auto_detect_media", on))
+        self.act_clear = QAction("Clear the window when a disc is ejected", self, checkable=True)
+        self.act_clear.toggled.connect(lambda on: self._set_opt("clear_on_eject", on))
+        m.addAction(self.act_detect)
+        m.addAction(self.act_clear)
+        self.auto_menus = {}
+        for key, label in (("auto_rip_cd", "Rip audio CDs automatically"),
+                           ("auto_rip_video", "Rip DVDs / Blu-rays automatically")):
+            sub = m.addMenu(label)
+            group = QActionGroup(self)
+            acts = {}
+            for mode, text in AUTO_RIP:
+                act = QAction(text, self, checkable=True)
+                act.triggered.connect(lambda _c, k=key, v=mode: self._set_opt(k, v))
+                group.addAction(act); sub.addAction(act)
+                acts[mode] = act
+            self.auto_menus[key] = acts
+        self.act_retry = QAction("Re-rip DVD/Blu-ray titles that had read errors", self,
+                                 checkable=True)
+        self.act_retry.toggled.connect(lambda on: self._set_opt("video_retry_suspicious", on))
+        m.addAction(self.act_retry)
+        self._sync_options_menu()
+
+    def _sync_options_menu(self):
+        for act, key in ((self.act_detect, "auto_detect_media"), (self.act_clear, "clear_on_eject"),
+                         (self.act_retry, "video_retry_suspicious")):
+            act.blockSignals(True); act.setChecked(bool(getattr(self.cfg, key))); act.blockSignals(False)
+        for key, acts in self.auto_menus.items():
+            cur = getattr(self.cfg, key)
+            (acts.get(cur) or acts["off"]).setChecked(True)
+
+    def _set_opt(self, key, value):
+        setattr(self.cfg, key, value)
+        self.cfg.save()
 
     def open_folder(self):
         if self.last_result and self.last_result.album_dir:

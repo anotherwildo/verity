@@ -68,6 +68,8 @@ class Config:
     video_retry_suspicious: bool = True  # re-rip titles with read errors and compare
     video_retry_max: int = 2             # extra rips at most
 
+    video_player: str = "system"         # system | mpv | vlc | ffplay (for ▶ Play)
+
     # ---- Verity rip database (checksums of DVD / Blu-ray rips, like AccurateRip)
     veritydb_url: str = ""               # e.g. https://verity-db.<account>.workers.dev
     veritydb_submit: bool = False        # share checksums of good rips (opt-in)

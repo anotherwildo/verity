@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.6.0
+%global fallback_version 1.6.1
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -68,6 +68,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Sat Dec 12 2026 anotherwildo - 1.6.1-1
+- Options menu in the menu bar, with the automation switches and auto-rip choices
+- Play uses the desktop's default video player (Dragon Player, VLC, mpv…) and reports errors
+- Disc details clear on eject (also after a rip, and on drives that don't report tray status)
+- File name column, F2 / click-to-rename and a Rename… dialog; renaming after a rip renames the file
+- Box art from Wikipedia when TheDiscDB and TMDB have none; search online, paste or drag an image
+
 * Sat Dec 12 2026 anotherwildo - 1.6.0-1
 - Verity rip database: DVD/Blu-ray rips are checked against other people's rips, like AccurateRip
 - Optional, opt-in sharing of checksums of good rips
