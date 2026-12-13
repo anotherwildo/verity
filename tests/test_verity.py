@@ -562,11 +562,15 @@ def test_cover_fallbacks():
     assert md.fetch_cover_anywhere(AlbumMeta.blank(make_toc([20000])), fetch=fetch, get_image=lambda u: jpeg) == ""
 
 
+_QAPP = None
+
+
 def test_gui_fills_tags_from_lookup(monkeypatch, tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("HOME", str(tmp_path))
     from PyQt6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
+    global _QAPP
+    _QAPP = QApplication.instance() or QApplication([])
     from verity import gui
     w = gui.MainWindow()
     w.toc = make_toc([20000] * 2)
