@@ -948,6 +948,14 @@ def test_watcher_events():
     assert events == [None, None, None, ("inserted", "dvd"), None, ("removed", None), None]
 
 
+def test_watcher_falls_back_to_udev():
+    from verity import discwatch as dw
+    media = iter([False, True, True, False])
+    w = dw.Watcher("/dev/sr0", status=lambda d: dw.NO_INFO, kind=lambda d: "bluray",
+                   media=lambda d: next(media))
+    assert [w.poll() for _ in range(4)] == [None, ("inserted", "bluray"), None, ("removed", None)]
+
+
 # ---------------------------------------------------------------- WAV for disc audio
 @pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg missing")
 def test_audio_rip_wav(tmp_path):
@@ -981,7 +989,11 @@ def test_preview_commands(monkeypatch):
     cmd = pl.reader_command(bd, vd.VideoTitle(2, 100, source_file="00800.mpls"))
     assert cmd[cmd.index("-playlist") + 1] == "800" and "bluray:/run/media/u/BD" in cmd
     assert cmd[-3:] == ["-f", "matroska", "-"]
-    assert pl.player_command("mpv", "T")[-1] == "-"
+    m = pl.mpv_command(dvd, vd.VideoTitle(0, 100, source_file="03"), 30, "T")
+    assert m[-1] == "dvd://2" and "--dvd-device=/dev/sr0" in m and "--start=30.0" in m
+    m = pl.mpv_command(bd, vd.VideoTitle(2, 100, source_file="00800.mpls"), 0, "T")
+    assert m[-1] == "bd://mpls/800" and "--bluray-device=/run/media/u/BD" in m
+    assert "--force-window=immediate" in m
     monkeypatch.setattr(pl, "mmbd_path", lambda: "/usr/lib/libmmbd.so.0")
     monkeypatch.delenv("LIBAACS_PATH", raising=False)
     env = pl.reader_env("bluray")
@@ -989,28 +1001,72 @@ def test_preview_commands(monkeypatch):
     assert "LIBAACS_PATH" not in pl.reader_env("dvd")
 
 
-def test_preview_pipes_reader_into_player(tmp_path, monkeypatch):
+def test_default_player_from_desktop_file(tmp_path, monkeypatch):
+    from verity.video import player as pl
+    apps = tmp_path / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / "org.kde.dragonplayer.desktop").write_text(
+        "[Desktop Entry]\nName=Dragon Player\nExec=dragon %U\nType=Application\n")
+    (apps / "mpv.desktop").write_text("[Desktop Entry]\nName=mpv Media Player\nExec=mpv --player-operation-mode=pseudo-gui -- %U\n")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    app = pl.default_video_app(lambda mime: "org.kde.dragonplayer.desktop")
+    assert app == ("Dragon Player", ["dragon", "%U"])
+    assert pl.exec_with_url(app[1], "http://x/t.mkv") == ["dragon", "http://x/t.mkv"]
+    assert pl.exec_with_url(["vlc", "--started-from-file", "%F", "%i"], "u") == ["vlc", "--started-from-file", "u"]
+    assert pl.resolve_player("system", lambda: app)[0] == "app"
+    mpv = pl.default_video_app(lambda mime: "mpv.desktop")
+    assert pl.resolve_player("system", lambda: mpv)[0] == "mpv"
+
+
+def test_preview_streams_to_default_player(tmp_path, monkeypatch):
     if not HAVE_FFMPEG:
         pytest.skip("ffmpeg missing")
     import time
     from verity.video import player as pl
     out = tmp_path / "got.bin"
-    fake = tmp_path / "mpv"
-    fake.write_text(f"#!/bin/sh\ncat > {out}\n")
+    fake = tmp_path / "dragon"
+    fake.write_text(f"#!{sys.executable}\nimport sys, urllib.request\n"
+                    f"open({str(out)!r}, 'wb').write(urllib.request.urlopen(sys.argv[1]).read())\n")
     fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     mkv = _concert_mkv(str(tmp_path / "c.mkv"))
-    monkeypatch.setattr(pl, "cannot_play", lambda kind: "")
+    monkeypatch.setattr(pl, "cannot_read", lambda kind: "")
     monkeypatch.setattr(pl, "reader_command", lambda d, t, s=0: ["ffmpeg", "-v", "error", "-i", mkv,
                                                                  "-map", "0", "-c", "copy",
                                                                  "-f", "matroska", "-"])
-    p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9))
-    assert p.player_name == "mpv"
-    for _ in range(100):
+    p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9),
+                   default_app=lambda: ("Dragon Player", [str(fake), "%U"]))
+    assert p.player_name == "Dragon Player"
+    for _ in range(200):
         if not p.running:
             break
         time.sleep(0.05)
+    p.stop()
     assert out.stat().st_size > 10000 and out.read_bytes()[:4] == b"\x1a\x45\xdf\xa3"   # Matroska
+    assert p.streamed == 1 and not p.errors
+
+
+def test_preview_reports_reader_errors(tmp_path, monkeypatch):
+    import time
+    import urllib.error
+    import urllib.request
+    from verity.video import player as pl
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg missing")
+    monkeypatch.setattr(pl, "cannot_read", lambda kind: "")
+    monkeypatch.setattr(pl, "reader_command", lambda d, t, s=0: [
+        "ffmpeg", "-v", "error", "-i", str(tmp_path / "missing.mkv"), "-f", "matroska", "-"])
+    fake = tmp_path / "player"
+    fake.write_text("#!/bin/sh\nsleep 5\n"); fake.chmod(0o755)
+    p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9),
+                   default_app=lambda: ("Player", [str(fake), "%U"]))
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(p.server.url)
+    for _ in range(50):
+        if p.errors:
+            break
+        time.sleep(0.05)
+    p.stop()
+    assert "missing.mkv" in p.errors
 
 
 # ---------------------------------------------------------------- names and re-rips
@@ -1223,3 +1279,43 @@ def test_contribution_movie_names():
     assert tdbc.item(ident, TitlePlan("main")) == {"Title": "Heat", "Type": "MainMovie"}
     assert tdbc.item(ident, TitlePlan("extra", "Trailer"))["Type"] == "Extra"
     assert tdbc.hms(3725.4) == "1:02:05" and tdbc.human_size(12947939328) == "12.1 GB"
+
+
+# ---------------------------------------------------------------- 1.6.1
+def test_wikipedia_poster_fallback():
+    from verity.video import artwork as aw
+    calls = []
+
+    def fetch(url, *a, **k):
+        calls.append(url)
+        return {"query": {"pages": {
+            "1": {"index": 2, "title": "Heat (1995 film)",
+                  "original": {"source": "https://upload.wikimedia.org/heat_poster.jpg"}},
+            "2": {"index": 1, "title": "Heat (disambiguation)"},
+            "3": {"index": 3, "title": "Heat wave", "original": {"source": "https://x/wave.jpg"}}}}}
+    ident = Identity("Heat", 1995, source="manual")
+    assert aw.wikipedia_poster_url(ident, fetch) == ("https://upload.wikimedia.org/heat_poster.jpg",
+                                                     "Heat (1995 film)")
+    assert "pilicense=any" in calls[0] and "Heat+1995+film" in calls[0]
+    hit = aw.find_box_art(ident, "", get=lambda u: (b"\xff\xd8\xffimg", "image/jpeg") if "heat_poster" in u else None,
+                          fetch=fetch)
+    assert hit[2] == "Wikipedia (Heat (1995 film))"
+    none = aw.wikipedia_poster_url(Identity("Doctor Who", is_series=True), fetch)
+    assert none == ("", "")
+    assert "tbm=isch" in aw.image_search_url(ident) and "Heat" in aw.image_search_url(ident)
+
+
+def test_rename_ripped_file(tmp_path):
+    from verity.video import naming
+    out = str(tmp_path)
+    ident = Identity("Doctor Who", 1963, is_series=True, season=1)
+    old_plan = TitlePlan("episode", "", 1, 3)
+    old = os.path.join(out, naming.relative_path(ident, old_plan, 2))
+    os.makedirs(os.path.dirname(old)); open(old, "wb").write(b"x")
+    new, warn = naming.rename_ripped(out, ident, TitlePlan("episode", "The Hall of Dolls", 1, 3), 2, old,
+                                     retag=False, nfo=True)
+    assert new.endswith("Season 01/Doctor Who S01E03 - The Hall of Dolls.mkv")
+    assert os.path.exists(new) and not os.path.exists(old)
+    assert os.path.exists(new[:-4] + ".nfo")
+    extra, _ = naming.rename_ripped(out, ident, TitlePlan("extra", "Trailer", 1), 2, new, retag=False)
+    assert extra.endswith("extras/Trailer.mkv") and not os.path.exists(new)

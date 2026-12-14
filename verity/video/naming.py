@@ -193,3 +193,31 @@ def write_nfos(base_dir: str, ident: Identity, plan: TitlePlan, mkv_path: str) -
                           ident.tmdb_id, ident.imdb_id))
         written.append(stem)
     return written
+
+
+# ============================================================ renaming after the rip
+def rename_ripped(out_dir: str, ident: Identity, plan: TitlePlan, title_index: int,
+                  old_path: str, retag: bool = True, nfo: bool = False) -> tuple[str, str]:
+    """Move an already-ripped title to the name its (changed) plan gives, and update its
+    tags and .nfo.  Returns (new path, '' or a warning)."""
+    new = os.path.join(out_dir, relative_path(ident, plan, title_index))
+    if os.path.abspath(new) == os.path.abspath(old_path):
+        new = old_path
+    else:
+        new = unique_path(new)
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        shutil.move(old_path, new)
+        old_nfo = os.path.splitext(old_path)[0] + ".nfo"
+        if os.path.exists(old_nfo):
+            os.remove(old_nfo)
+        try:                               # tidy up a folder the move emptied
+            os.removedirs(os.path.dirname(old_path))
+        except OSError:
+            pass
+    warn = tag_mkv(new, ident, plan) if retag else ""
+    if nfo:
+        try:
+            write_nfos(out_dir, ident, plan, new)
+        except OSError as exc:
+            warn = warn or str(exc)
+    return new, warn

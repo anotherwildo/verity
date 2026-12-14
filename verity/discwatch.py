@@ -58,6 +58,14 @@ def classify(props: dict) -> str | None:
     return "audio" if audio > 0 else "data"
 
 
+def has_media(device: str) -> bool | None:
+    """udev's view of whether the drive holds a disc (None if udev can't say)."""
+    props = udev_properties(device)
+    if not props:
+        return None
+    return props.get("ID_CDROM_MEDIA") == "1"
+
+
 def media_kind(device: str) -> str | None:
     return classify(udev_properties(device))
 
@@ -70,16 +78,21 @@ class Watcher:
     closes, so a disc that is DISC_OK but not yet classified is retried on the next poll.
     """
 
-    def __init__(self, device: str, status=drive_status, kind=media_kind):
+    def __init__(self, device: str, status=drive_status, kind=media_kind, media=None):
         self.device = device
         self._status, self._kind = status, kind
+        self._media = media or has_media
         self.present = False            # a disc has been reported as inserted
         self.kind: str | None = None
 
     def poll(self):
         st = self._status(self.device)
-        if st is None:
-            return None
+        if st in (None, NO_INFO):
+            # Some (often USB) drives don't answer the status ioctl: ask udev instead.
+            has = self._media(self.device)
+            if has is None:
+                return None
+            st = DISC_OK if has else NO_DISC
         if st == DISC_OK:
             if self.present:
                 return None

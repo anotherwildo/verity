@@ -15,8 +15,8 @@ full extraction log.
 | Test & Copy | Each track is read twice and the CRC32 values compared. If they differ, Verity keeps re-reading until two reads match (up to the limit you set) |
 | AccurateRip | AccurateRip v1 and v2 checksums are compared with the online database across every pressing, and the confidence is shown |
 | Drive offset | Looked up automatically in AccurateRip's drive list and remembered per drive |
-| Metadata | MusicBrainz exact disc-ID lookup with TOC fuzzy fallback, then GnuDB if MusicBrainz has no match. Tags can be edited before ripping |
-| Cover art | Fetched from the Cover Art Archive, embedded in the files and saved as `cover.jpg` |
+| Metadata | MusicBrainz exact disc-ID lookup with TOC fuzzy fallback, then GnuDB if MusicBrainz has no match. **Search…** finds a release by artist and album on MusicBrainz and (with a free personal token) Discogs, or takes a pasted Discogs release link. Tags can be edited before ripping |
+| Cover art | From the Cover Art Archive, else Discogs, iTunes or Deezer; embedded in the files and saved as `cover.jpg`. **Find cover** can also open a Google Images search: copy a cover there and paste it, or drag it onto the cover box |
 | Output | FLAC (encoded with `--verify`, then decoded again and CRC-checked against the rip), WAV (with ID3 tags, like EAC/foobar2000), or both |
 | Gap detection | `cdrdao read-toc` scans the disc's sub-channel for pre-gaps (index 00) and index marks; they go into the cue sheet and log |
 | Hidden track (HTOA) | Audio hidden before track 1 is ripped to `00 - Hidden Track One Audio`, with Test & Copy. If it's only silence it's dropped and recorded as a `PREGAP` |
@@ -61,7 +61,7 @@ every file.
 | Reading | **MakeMKV** when it's installed (DVD, Blu-ray, UHD). Without it, **FFmpeg** remuxes DVDs through libdvdnav/libdvdcss and Blu-rays through libbluray/libaacs, where those libraries are installed |
 | Identification | The disc's content hash is looked up on [TheDiscDB](https://thediscdb.com), which knows which title is the film, which are episodes (with season, number and name) and which are extras. Unknown discs fall back to a TMDB search and a guess from title lengths; "play all" titles are skipped |
 | Names | `Movie (Year)/Movie (Year).mkv`, `Show (Year)/Season 01/Show S01E01 - Name.mkv`, extras in `extras/`, `deleted scenes/`, `trailers/` … |
-| Box art | The scan of your exact release from TheDiscDB (fetched from its public data on GitHub), else the TMDB poster, or an image you load. Saved as `poster.jpg` where Jellyfin looks and embedded in each MKV as its cover |
+| Box art | The scan of your exact release from TheDiscDB (fetched from its public data on GitHub), else the TMDB poster, else the poster from the film's or show's Wikipedia page. **Find art** can search Google Images in your browser: copy a cover there and choose *Paste copied image*, or drag it onto the box art. **Load image…** uses a file. Saved as `poster.jpg` where Jellyfin looks and embedded in each MKV as its cover |
 | Tags | Segment title and Matroska tags (show, season, episode, TMDB id) with `mkvpropedit`; optional `.nfo` files for Jellyfin/Kodi |
 | Verification | Read errors reported by the backend; on Blu-ray, MakeMKV's check of every unit against the disc's AACS content-hash table; the file's length against the title on the disc; optional full decode with FFmpeg |
 | Log | `<disc>.log` with every title's source, result and SHA-256, plus `<disc>.sha256` that `sha256sum -c` can check at any time |
@@ -90,12 +90,18 @@ its video, audio and subtitle tracks, each with a checkbox.
 - Verity asks MakeMKV for every track, then removes the unticked ones losslessly with
   mkvmerge before the file is checked and hashed. With the FFmpeg backend the track list
   isn't known until a title is ripped, so only the language rule applies.
-- **▶ Play** next to a title plays it straight from the disc in mpv (or VLC / ffplay), to
-  see what an unrecognised title is before naming it. Right-click for *Play from the
-  middle* or *near the end*. Double-click the Season, Ep. or Name cell to edit it.
-  Previews need FFmpeg with Blu-ray/DVD support and a player (`sudo dnf install mpv`).
+- **▶ Play** next to a title plays it straight from the disc in your default video player
+  (Dragon Player, VLC, Haruna, Celluloid, mpv…), to see what an unrecognised title is
+  before naming it. mpv opens the disc itself; other players get the title streamed to
+  them by FFmpeg. Right-click for *Play from the middle* or *near the end*. If a title
+  can't be played (an encrypted disc without the libraries to read it, say), the log
+  says why. Choose a different player in **Options → Settings → Video player**.
   Encrypted Blu-rays play through MakeMKV's own library (libmmbd), so any disc MakeMKV
-  can read can be previewed.
+  can read can be previewed; encrypted DVDs need libdvdcss.
+- **Renaming:** the *File name* column shows what each title will be saved as. Click the
+  name of a selected row, double-click it or press **F2** to edit it, or right-click →
+  **Rename…** (or double-click the file name) to set *Rip as*, season, episode and name
+  together with a preview. After a rip, renaming a title renames and retags its file.
 
 ### Audio only: concert discs, Blu-ray Pure Audio, music DVDs
 
@@ -198,7 +204,7 @@ From the command line: `verity video info --series --name "…" --contribute ~/t
 
 ## Automatic mode
 
-In **Options → Automation**:
+In the **Options** menu (also in **Options → Settings… → Automation**):
 
 - **Notice inserted discs** (on by default): when a disc goes in, Verity switches to the
   right tab and reads it. Audio CDs go to *Audio CD*, DVDs and Blu-rays to *DVD / Blu-ray*.
@@ -277,7 +283,7 @@ If the drive can't be opened, add yourself to the `cdrom` group:
 Each track shows **Copy OK**, **Suspicious** or **Failed**, and the AccurateRip column shows
 whether the rip matches other people's rips of the same disc.
 
-**Options…** covers the naming pattern, number of read passes, retry count, read speed,
+**Options → Settings…** (Ctrl+,) covers the naming pattern, number of read passes, retry count, read speed,
 skipping the copy pass when the test pass already matches AccurateRip, FLAC level, cover
 size, and which extra files to write.
 

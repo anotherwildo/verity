@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+import urllib.parse
 
 from PyQt6.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QPixmap
@@ -186,7 +187,7 @@ class OptionsDialog(QDialog):
         self.auto_detect = QCheckBox("Notice inserted discs, open the right tab and read them")
         self.auto_detect.setChecked(cfg.auto_detect_media)
         self.clear_eject = QCheckBox("Clear the window when a disc is ejected "
-                                     "(finished results stay until the next disc)")
+                                     "(the log and Open folder stay)")
         self.clear_eject.setChecked(cfg.clear_on_eject)
         self.auto_cd = QComboBox(); self.auto_video = QComboBox()
         for combo, cur in ((self.auto_cd, cfg.auto_rip_cd), (self.auto_video, cfg.auto_rip_video)):
@@ -201,9 +202,19 @@ class OptionsDialog(QDialog):
         self.retry_video = QCheckBox("Re-rip DVD/Blu-ray titles that had read errors and compare "
                                      "(like test & copy)")
         self.retry_video.setChecked(cfg.video_retry_suspicious)
+        from .video.player import PLAYER_NAMES, PLAYERS, default_video_app
+        self.player_combo = QComboBox()
+        app = default_video_app()
+        for k in PLAYERS:
+            text = PLAYER_NAMES[k] + (f" ({app[0]})" if k == "system" and app else "")
+            self.player_combo.addItem(text, k)
+        self.player_combo.setCurrentIndex(max(0, PLAYERS.index(cfg.video_player)
+                                              if cfg.video_player in PLAYERS else 0))
+        self.player_combo.setToolTip("Used by ▶ Play in the DVD / Blu-ray tab")
         self.retry_video.setToolTip("If a second read gives identical data and one read was "
                                     "clean, the title is marked Verified OK.")
         f.addRow(self.retry_video)
+        f.addRow("Video player for ▶ Play", self.player_combo)
         f.addRow("Rip audio CDs automatically", self.auto_cd)
         f.addRow("Rip DVDs / Blu-rays automatically", self.auto_video)
         lay.addWidget(g)
@@ -239,6 +250,11 @@ class OptionsDialog(QDialog):
         self.cover_size = QComboBox(); self.cover_size.addItems(["250", "500", "1200", "full"])
         self.cover_size.setCurrentText(cfg.cover_size)
         grid.addWidget(QLabel("Cover size"), 5, 0); grid.addWidget(self.cover_size, 5, 1)
+        self.discogs_token = QLineEdit(cfg.discogs_token)
+        self.discogs_token.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        self.discogs_token.setPlaceholderText("optional: lets Search… look in Discogs too")
+        self.discogs_token.setToolTip("Free: discogs.com → Settings → Developers → Generate new token")
+        grid.addWidget(QLabel("Discogs token"), 6, 0); grid.addWidget(self.discogs_token, 6, 1)
         lay.addWidget(g)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -247,6 +263,7 @@ class OptionsDialog(QDialog):
 
     def apply(self):
         c = self.cfg
+        c.discogs_token = self.discogs_token.text().strip()
         c.test_and_copy = self.test_copy.isChecked()
         c.max_attempts = self.attempts.value()
         c.skip_copy_if_accurate = self.skip_copy.isChecked()
@@ -259,6 +276,7 @@ class OptionsDialog(QDialog):
         c.cover_size = self.cover_size.currentText()
         c.auto_detect_media = self.auto_detect.isChecked()
         c.video_retry_suspicious = self.retry_video.isChecked()
+        c.video_player = self.player_combo.currentData() or "system"
         c.veritydb_url = self.db_url.text().strip()
         c.veritydb_submit = self.db_submit.isChecked()
         c.clear_on_eject = self.clear_eject.isChecked()
@@ -350,11 +368,25 @@ class MainWindow(QMainWindow):
         meta_box = QGroupBox("Album")
         self.meta_box = meta_box
         mh = QHBoxLayout(meta_box)
-        self.cover_label = QLabel("No cover"); self.cover_label.setFixedSize(160, 160)
+        from .video_gui import ArtLabel
+        self.cover_label = ArtLabel("No cover"); self.cover_label.setFixedSize(160, 160)
+        self.cover_label.dropped.connect(self.set_cover_data)
+        self.cover_label.setToolTip("Drop an image or a picture from your browser here, "
+                                    "or click it and press Ctrl+V to paste one")
         self.cover_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.cover_label.setStyleSheet("border: 1px solid palette(mid);")
         cover_col = QVBoxLayout(); cover_col.addWidget(self.cover_label)
         b = QPushButton("Load image…"); b.clicked.connect(self.load_cover); cover_col.addWidget(b)
+        from PyQt6.QtWidgets import QMenu, QToolButton
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        fb = QToolButton(); fb.setText("Find cover")
+        fb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        fm = QMenu(fb)
+        fm.addAction("Look again (Cover Art Archive, Discogs, iTunes, Deezer)", self.find_cover_again)
+        fm.addAction("Search Google Images in your browser…", self.search_cover_online)
+        fm.addAction("Paste copied image", self.paste_cover)
+        fb.setMenu(fm); cover_col.addWidget(fb)
+        QShortcut(QKeySequence.StandardKey.Paste, self.cover_label, activated=self.paste_cover)
         cover_col.addStretch()
         mh.addLayout(cover_col)
 
@@ -370,7 +402,12 @@ class MainWindow(QMainWindow):
         self.f_discs = QSpinBox(); self.f_discs.setRange(1, 99)
         self.f_comp = QCheckBox("Various artists / compilation")
         self.f_comment = QLineEdit()
+        self.btn_search = QPushButton(QIcon.fromTheme("search"), "Search…")
+        self.btn_search.setToolTip("Find the release by artist and album (MusicBrainz, and "
+                                   "Discogs with a token), or paste a Discogs release link")
+        self.btn_search.clicked.connect(self.search_by_name)
         rel_row = QHBoxLayout(); rel_row.addWidget(self.release_combo, 1); rel_row.addWidget(self.btn_lookup)
+        rel_row.addWidget(self.btn_search)
         form.addWidget(QLabel("Release"), 0, 0); form.addLayout(rel_row, 0, 1, 1, 3)
         form.addWidget(QLabel("Album artist"), 1, 0); form.addWidget(self.f_artist, 1, 1)
         form.addWidget(QLabel("Album"), 1, 2); form.addWidget(self.f_album, 1, 3)
@@ -438,6 +475,7 @@ class MainWindow(QMainWindow):
         bottom.setStretchFactor(self.out_edit, 1)
         root.addLayout(bottom)
 
+        self._build_options_menu()
         view = self.menuBar().addMenu("&View")
         theme_menu = view.addMenu("Theme")
         from PyQt6.QtGui import QActionGroup
@@ -471,7 +509,7 @@ class MainWindow(QMainWindow):
         return handler
 
     def set_busy(self, busy: bool, ripping: bool = False):
-        for w in (self.btn_refresh, self.btn_lookup, self.btn_detect, self.drive_combo,
+        for w in (self.btn_refresh, self.btn_lookup, self.btn_search, self.btn_detect, self.drive_combo,
                   self.btn_eject, self.release_combo, self.btn_cue):
             w.setEnabled(not busy)
         self.btn_rip.setEnabled(not busy or ripping)
@@ -738,10 +776,9 @@ class MainWindow(QMainWindow):
         if kind_of == "removed":
             self.say("Disc ejected.")
             if self.cfg.clear_on_eject:
-                if not self.showing_result:
-                    self.clear_cd()
-                if not self.video_tab.last_result_shown():
-                    self.video_tab.clear()
+                # The disc's details go; the log and Open folder stay for the finished rip.
+                self.clear_cd()
+                self.video_tab.clear()
             return
         if not self.cfg.auto_detect_media:
             return
@@ -795,6 +832,7 @@ class MainWindow(QMainWindow):
                 for c in cands:
                     c.cover = c.cover or self.image.album.cover
             cands = [self.image.album] + cands
+        self.candidates = list(cands)
         self.release_combo.blockSignals(True)
         self.release_combo.clear()
         for c in cands:
@@ -802,7 +840,8 @@ class MainWindow(QMainWindow):
         self.release_combo.addItem("Manual entry (blank)")
         self.release_combo.blockSignals(False)
         self.say(f"{len(cands)} matching release(s) found" if cands
-                 else "No match found — enter tags manually.")
+                 else "No match found: press Search… to look it up by artist and album, "
+                      "or enter the tags yourself.")
         self.release_combo.setCurrentIndex(0)
         self.on_release_changed(0)
         self.lookup_done = True
@@ -814,12 +853,69 @@ class MainWindow(QMainWindow):
             return
         album = self.candidates[i] if 0 <= i < len(self.candidates) else AlbumMeta.blank(self.toc)
         self.set_album(album)
-        if album.mb_release_id and album.cover is None and \
+        if album.cover is None and album.source != "manual" and \
                 (self.cfg.embed_cover or self.cfg.save_cover_file):
-            from .metadata import fetch_cover
-            start_worker(self, Worker(fetch_cover, album, self.cfg.cover_size),
-                         lambda ok, a=album: self.show_cover(a) if a is self.album else None,
-                         lambda m: None)
+            self.find_cover(album)
+
+    def find_cover(self, album):
+        from .metadata import fetch_cover_anywhere
+
+        def done(source, a=album):
+            a.cover_source = source
+            if a is self.album:
+                self.show_cover(a)
+                self.say(f"Cover: {source}" if source else
+                         "No cover found online; drag an image onto the cover box or press "
+                         "Load cover….")
+        start_worker(self, Worker(fetch_cover_anywhere, album, self.cfg.cover_size,
+                                  self.cfg.discogs_token), done, lambda m: None)
+
+    def search_by_name(self):
+        """Find a release by artist / album when the disc's TOC isn't in any database."""
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+        from .metadata import search_by_name
+        if not self.toc:
+            return
+        d = QDialog(self); d.setWindowTitle("Search for this CD"); d.setMinimumWidth(460)
+        form = QFormLayout(d)
+        artist = QLineEdit("" if self.f_artist.text() == "Unknown Artist" else self.f_artist.text())
+        album = QLineEdit("" if self.f_album.text() == "Unknown Album" else self.f_album.text())
+        album.setPlaceholderText("Album title, or a Discogs release link")
+        form.addRow("Artist", artist); form.addRow("Album", album)
+        where = "MusicBrainz and Discogs" if self.cfg.discogs_token else \
+            "MusicBrainz (add a Discogs token in Options → Settings to search Discogs too)"
+        note = QLabel(f"Searches {where} for a CD with {len(self.toc.audio_tracks)} tracks. "
+                      "A Discogs release link (discogs.com/release/…) always works.")
+        note.setWordWrap(True); note.setStyleSheet("color: gray;"); form.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); form.addRow(bb)
+        if not d.exec() or not (artist.text().strip() or album.text().strip()):
+            return
+        self.set_busy(True)
+        self.say(f"Searching for {artist.text().strip()} – {album.text().strip()}…")
+
+        def done(result):
+            self.set_busy(False)
+            found, errors = result
+            for e in errors:
+                self.say(e)
+            if not found:
+                self.say("Nothing found with that many tracks. Check the spelling, or paste "
+                         "the release's Discogs link into Album.")
+                return
+            self.say(f"{len(found)} release(s) found by name.")
+            manual = self.release_combo.count() - 1        # keep "Manual entry" last
+            self.release_combo.blockSignals(True)
+            for i, c in enumerate(found):
+                self.candidates.insert(len(self.candidates), c)
+                self.release_combo.insertItem(manual + i, f"{c.source}: {c.summary()}")
+            self.release_combo.setCurrentIndex(manual)
+            self.release_combo.blockSignals(False)
+            self.on_release_changed(manual)
+            self.matched = True
+        start_worker(self, Worker(search_by_name, self.toc, artist.text().strip(),
+                                  album.text().strip(), self.cfg.discogs_token), done,
+                     self.fail("Search"))
 
     def set_album(self, album: AlbumMeta):
         self.album = album
@@ -868,6 +964,61 @@ class MainWindow(QMainWindow):
                                                      Qt.TransformationMode.SmoothTransformation))
                 return
         self.cover_label.setPixmap(QPixmap()); self.cover_label.setText("No cover")
+
+    def find_cover_again(self):
+        if not self.album:
+            return
+        self.collect_album()
+        self.album.cover = None
+        self.say("Looking for a cover…")
+        self.find_cover(self.album)
+
+    def search_cover_online(self):
+        q = " ".join(x for x in (self.f_artist.text(), self.f_album.text(), "album cover")
+                     if x and not x.startswith("Unknown"))
+        QDesktopServices.openUrl(QUrl("https://www.google.com/search?" +
+                                      urllib.parse.urlencode({"tbm": "isch", "q": q})))
+        self.say("Opened an image search. Right-click a cover → Copy image, then choose "
+                 "Find cover → Paste copied image (or drag the picture onto the cover box).")
+
+    def paste_cover(self):
+        from PyQt6.QtCore import QBuffer, QIODevice
+        from PyQt6.QtWidgets import QApplication
+        cb = QApplication.clipboard()
+        img, md = cb.image(), cb.mimeData()
+        if not img.isNull():
+            buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "JPG", 92)
+            self.set_cover_data(bytes(buf.data()))
+        elif md is not None and (md.hasUrls() or md.hasText()):
+            self.set_cover_data(md.urls()[0].toString() if md.hasUrls() else md.text().strip())
+        else:
+            QMessageBox.information(self, "Cover", "There's no image on the clipboard. In the "
+                                    "browser, right-click a picture and choose Copy image.")
+
+    def set_cover_data(self, data):
+        """Bytes of an image, or a dropped / pasted file path or web address."""
+        if not self.album:
+            return
+        if isinstance(data, str):
+            from .metadata import _img
+            url = QUrl(data).toLocalFile() if data.startswith("file://") else data
+            if os.path.isfile(url):
+                with open(url, "rb") as fh:
+                    self.set_cover_data(fh.read())
+            elif url.startswith(("http://", "https://")):
+                start_worker(self, Worker(_img, url),
+                             lambda hit: self.set_cover_data(hit[0]) if hit else self.say(
+                                 "Couldn't download that image; try Copy image instead of Copy link."),
+                             lambda m: None)
+            return
+        pm = QPixmap(); pm.loadFromData(data)
+        if pm.isNull():
+            self.say("That isn't an image Verity can use.")
+            return
+        self.album.cover = data
+        self.album.cover_mime = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+        self.show_cover(self.album)
 
     def load_cover(self):
         if not self.album:
@@ -1056,6 +1207,53 @@ class MainWindow(QMainWindow):
         dlg = OptionsDialog(self.cfg, self)
         if dlg.exec():
             dlg.apply(); self.cfg.save()
+            self._sync_options_menu()
+
+    def _build_options_menu(self):
+        """Options in the menu bar: everything is in the Settings dialog, and the switches
+        people change most are right in the menu."""
+        from PyQt6.QtGui import QActionGroup, QKeySequence
+        m = self.menuBar().addMenu("&Options")
+        settings = QAction(QIcon.fromTheme("configure"), "Settings…", self)
+        settings.setShortcut(QKeySequence("Ctrl+,"))
+        settings.triggered.connect(self.show_options)
+        m.addAction(settings)
+        m.addSeparator()
+        self.act_detect = QAction("Notice inserted discs and read them", self, checkable=True)
+        self.act_detect.toggled.connect(lambda on: self._set_opt("auto_detect_media", on))
+        self.act_clear = QAction("Clear the window when a disc is ejected", self, checkable=True)
+        self.act_clear.toggled.connect(lambda on: self._set_opt("clear_on_eject", on))
+        m.addAction(self.act_detect)
+        m.addAction(self.act_clear)
+        self.auto_menus = {}
+        for key, label in (("auto_rip_cd", "Rip audio CDs automatically"),
+                           ("auto_rip_video", "Rip DVDs / Blu-rays automatically")):
+            sub = m.addMenu(label)
+            group = QActionGroup(self)
+            acts = {}
+            for mode, text in AUTO_RIP:
+                act = QAction(text, self, checkable=True)
+                act.triggered.connect(lambda _c, k=key, v=mode: self._set_opt(k, v))
+                group.addAction(act); sub.addAction(act)
+                acts[mode] = act
+            self.auto_menus[key] = acts
+        self.act_retry = QAction("Re-rip DVD/Blu-ray titles that had read errors", self,
+                                 checkable=True)
+        self.act_retry.toggled.connect(lambda on: self._set_opt("video_retry_suspicious", on))
+        m.addAction(self.act_retry)
+        self._sync_options_menu()
+
+    def _sync_options_menu(self):
+        for act, key in ((self.act_detect, "auto_detect_media"), (self.act_clear, "clear_on_eject"),
+                         (self.act_retry, "video_retry_suspicious")):
+            act.blockSignals(True); act.setChecked(bool(getattr(self.cfg, key))); act.blockSignals(False)
+        for key, acts in self.auto_menus.items():
+            cur = getattr(self.cfg, key)
+            (acts.get(cur) or acts["off"]).setChecked(True)
+
+    def _set_opt(self, key, value):
+        setattr(self.cfg, key, value)
+        self.cfg.save()
 
     def open_folder(self):
         if self.last_result and self.last_result.album_dir:

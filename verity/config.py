@@ -50,6 +50,7 @@ class Config:
     rip_htoa: bool = True                # rip hidden audio before track 1 when present
     accuraterip: bool = True
     use_gnudb: bool = True
+    discogs_token: str = ""              # optional, for searching Discogs by name
     embed_cover: bool = True
     cover_size: str = "500"              # 250 | 500 | 1200 | full
     save_cover_file: bool = True
@@ -67,6 +68,8 @@ class Config:
     video_box_art: bool = True           # fetch box art / poster, save poster.jpg, embed it
     video_retry_suspicious: bool = True  # re-rip titles with read errors and compare
     video_retry_max: int = 2             # extra rips at most
+
+    video_player: str = "system"         # system | mpv | vlc | ffplay (for ▶ Play)
 
     # ---- Verity rip database (checksums of DVD / Blu-ray rips, like AccurateRip)
     veritydb_url: str = ""               # e.g. https://verity-db.<account>.workers.dev

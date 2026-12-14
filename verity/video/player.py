@@ -1,38 +1,119 @@
 """Play a title straight from the disc, to see what it is before ripping.
 
-FFmpeg reads the title exactly as Verity numbers it (DVD title / Blu-ray playlist) and
-passes it, without re-encoding, to a video player: mpv, VLC, or FFmpeg's own ffplay.
+How it plays depends on the player:
+
+* mpv opens the disc itself (dvd:// title, bd://mpls/<playlist>), so seeking works.
+* Any other player (the desktop's default video player, such as Dragon Player, VLC,
+  Haruna or Celluloid) gets a stream: FFmpeg reads the title exactly as Verity numbers it
+  (DVD title / Blu-ray playlist), without re-encoding, and Verity serves it on
+  http://127.0.0.1:<port>/ for the player to open like any web video.
+* ffplay, FFmpeg's own minimal player, reads the same stream from a pipe.
 
 Encrypted discs: DVDs use libdvdcss.  For Blu-ray, MakeMKV's libmmbd can stand in for
 libaacs/libbdplus (libbluray loads whatever LIBAACS_PATH / LIBBDPLUS_PATH point to), so a
-disc MakeMKV can read can be previewed too.  UHD previews work only where MakeMKV
-supports the drive.
+disc MakeMKV can read can be previewed too.
 """
 from __future__ import annotations
 
+import configparser
 import glob
+import http.server
 import os
+import shlex
 import shutil
+import socketserver
 import subprocess
+import tempfile
 import threading
+import time
 
 from .disc import VideoDisc, VideoTitle
 from .ffmpeg import ffmpeg_has_bluray, ffmpeg_has_dvd
 
-PLAYERS = ("mpv", "vlc", "ffplay")
+PLAYERS = ("system", "mpv", "vlc", "ffplay")
+PLAYER_NAMES = {"system": "Your default video player", "mpv": "mpv", "vlc": "VLC",
+                "ffplay": "ffplay"}
 
 
 class PlayError(RuntimeError):
     pass
 
 
-def find_player(preferred: str = "") -> str | None:
-    for name in ([preferred] if preferred else []) + list(PLAYERS):
-        if name and shutil.which(name):
-            return name
+# ------------------------------------------------------------ the desktop's default player
+def _desktop_dirs() -> list[str]:
+    home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    dirs = [home] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    dirs += ["/var/lib/flatpak/exports/share", os.path.expanduser("~/.local/share/flatpak/exports/share")]
+    return [os.path.join(d, "applications") for d in dirs if d]
+
+
+def default_video_app(query=None) -> tuple[str, list[str]] | None:
+    """(name, Exec argv with field codes) of the desktop's default app for MKV video."""
+    if query is None:
+        def query(mime):
+            if not shutil.which("xdg-mime"):
+                return ""
+            try:
+                return subprocess.run(["xdg-mime", "query", "default", mime], capture_output=True,
+                                      text=True, timeout=5).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                return ""
+    for mime in ("video/x-matroska", "video/mp4"):
+        desktop = query(mime).split(";")[0].strip()
+        if not desktop:
+            continue
+        for d in _desktop_dirs():
+            path = os.path.join(d, desktop)
+            if os.path.isfile(path):
+                parsed = parse_desktop(path)
+                if parsed:
+                    return parsed
     return None
 
 
+def parse_desktop(path: str) -> tuple[str, list[str]] | None:
+    cp = configparser.RawConfigParser(strict=False, interpolation=None)
+    try:
+        cp.read(path, encoding="utf-8")
+        entry = cp["Desktop Entry"]
+        name, exe = entry.get("Name", os.path.basename(path)), entry.get("Exec", "")
+    except (KeyError, configparser.Error, UnicodeDecodeError):
+        return None
+    try:
+        argv = shlex.split(exe)
+    except ValueError:
+        return None
+    return (name, argv) if argv else None
+
+
+def exec_with_url(argv: list[str], url: str) -> list[str]:
+    """Fill a desktop file's Exec line with one URL (%u %U %f %F), dropping other codes."""
+    out, placed = [], False
+    for a in argv:
+        if a in ("%u", "%U", "%f", "%F"):
+            if not placed:
+                out.append(url); placed = True
+        elif a in ("%i", "%c", "%k", "%d", "%D", "%n", "%N", "%v", "%m"):
+            continue
+        else:
+            out.append(a.replace("%%", "%"))
+    if not placed:
+        out.append(url)
+    return out
+
+
+def app_kind(argv: list[str]) -> str:
+    """'mpv' / 'vlc' when the default app is one of those, so they can open the disc."""
+    joined = " ".join(argv).lower()
+    exe = os.path.basename(argv[0]).lower()
+    if exe == "mpv" or "io.mpv.mpv" in joined:
+        return "mpv"
+    if exe == "vlc" or "org.videolan.vlc" in joined:
+        return "vlc"
+    return ""
+
+
+# ------------------------------------------------------------ reading the disc
 def mmbd_path() -> str | None:
     """MakeMKV's libmmbd, if makemkv-oss is installed."""
     for pattern in ("/usr/lib64/libmmbd.so*", "/usr/lib/libmmbd.so*", "/usr/local/lib*/libmmbd.so*",
@@ -62,17 +143,9 @@ def reader_command(disc: VideoDisc, title: VideoTitle, start: float = 0) -> list
     if disc.kind == "dvd":
         cmd += ["-f", "dvdvideo", "-title", str(n), "-i", disc.device or disc.root]
     else:
-        cmd += ["-playlist", str(n), "-i", f"bluray:{disc.root}"]
+        cmd += ["-playlist", str(n), "-i", f"bluray:{disc.root or disc.device}"]
     return cmd + ["-map", "0", "-map", "-0:d?", "-c", "copy", "-ignore_unknown",
                   "-f", "matroska", "-"]
-
-
-def player_command(player: str, label: str) -> list[str]:
-    if player == "mpv":
-        return ["mpv", f"--force-media-title={label}", "--cache=yes", "-"]
-    if player == "vlc":
-        return ["vlc", "--meta-title", label, "--play-and-exit", "-"]
-    return ["ffplay", "-hide_banner", "-autoexit", "-window_title", label, "-i", "-"]
 
 
 def reader_env(kind: str) -> dict:
@@ -85,12 +158,22 @@ def reader_env(kind: str) -> dict:
     return env
 
 
-def cannot_play(kind: str) -> str:
-    """'' if a preview can be attempted, else why not."""
+def mpv_command(disc: VideoDisc, title: VideoTitle, start: float, label: str,
+                exe: str = "mpv") -> list[str]:
+    n = title_number(title, disc.kind)
+    cmd = [exe, "--force-window=immediate", f"--force-media-title={label}", "--msg-level=all=error"]
+    if start > 0:
+        cmd.append(f"--start={start:.1f}")
+    if disc.kind == "dvd":
+        # mpv numbers DVD titles from 0
+        return cmd + [f"--dvd-device={disc.device or disc.root}", f"dvd://{max(n - 1, 0)}"]
+    return cmd + [f"--bluray-device={disc.root or disc.device}", f"bd://mpls/{n}"]
+
+
+def cannot_read(kind: str) -> str:
+    """'' if FFmpeg can read this kind of disc for a stream, else why not."""
     if not shutil.which("ffmpeg"):
         return "FFmpeg isn't installed."
-    if not find_player():
-        return "No video player found: install mpv (sudo dnf install mpv) or VLC."
     if kind == "dvd" and not ffmpeg_has_dvd():
         return "This FFmpeg can't read DVDs (it needs the dvdvideo demuxer, as in RPM Fusion's ffmpeg)."
     if kind != "dvd" and not ffmpeg_has_bluray():
@@ -98,39 +181,169 @@ def cannot_play(kind: str) -> str:
     return ""
 
 
+def cannot_play(kind: str) -> str:
+    """Kept for callers that only need a yes/no before trying."""
+    return cannot_read(kind)
+
+
+# ------------------------------------------------------------ one-shot local stream
+class _Stream(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class StreamServer:
+    """Serves the FFmpeg reader's output at http://127.0.0.1:<port>/<name>.mkv.  Each request
+    starts its own reader (a player may connect twice: once to probe, once to play)."""
+
+    def __init__(self, command: list[str], env: dict, name: str = "title"):
+        self.command, self.env = command, env
+        self.errors: list[str] = []
+        self.readers: list[subprocess.Popen] = []
+        self.served = 0
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "video/x-matroska")
+                self.end_headers()
+
+            def do_GET(self):
+                proc = subprocess.Popen(owner.command, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=owner.env)
+                owner.readers.append(proc)
+                threading.Thread(target=owner._collect, args=(proc,), daemon=True).start()
+                first = proc.stdout.read(64 * 1024)
+                if not first:
+                    proc.wait()
+                    self.send_error(502, "FFmpeg couldn't read the title")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "video/x-matroska")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                owner.served += 1
+                try:
+                    self.wfile.write(first)
+                    while True:
+                        chunk = proc.stdout.read(256 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+
+        self.httpd = _Stream(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/{name}.mkv"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def _collect(self, proc):
+        try:
+            text = proc.stderr.read().decode("utf-8", "replace").strip()
+        except Exception:
+            text = ""
+        proc.wait()
+        if text and proc.returncode not in (0, -15, 255):
+            self.errors.append(text)
+
+    def stop(self):
+        for p in self.readers:
+            if p.poll() is None:
+                p.terminate()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+# ------------------------------------------------------------ choosing a player
+def resolve_player(choice: str = "system", default_app=default_video_app) -> tuple[str, str, list[str]]:
+    """(kind, display name, argv template).  kind is mpv / vlc / ffplay / app."""
+    order = [choice] if choice and choice != "system" else []
+    if choice in ("", "system"):
+        app = default_app()
+        if app:
+            name, argv = app
+            k = app_kind(argv)
+            if k == "mpv":
+                return "mpv", name, argv
+            return "app", name, argv
+        order = ["mpv", "vlc", "ffplay"]
+    for k in order + [p for p in ("mpv", "vlc", "ffplay") if p not in order]:
+        exe = shutil.which(k)
+        if exe:
+            return (k if k != "vlc" else "app"), PLAYER_NAMES[k], [exe, "%U"]
+    raise PlayError("No video player found. Install one (for example: sudo dnf install mpv), "
+                    "or set a default video player in System Settings → Default Applications.")
+
+
 class Preview:
-    """One running preview: FFmpeg reading the disc, piped into the player."""
+    """One running preview."""
 
     def __init__(self, disc: VideoDisc, title: VideoTitle, start: float = 0,
-                 player: str = "", label: str = ""):
-        why = cannot_play(disc.kind)
+                 player: str = "system", label: str = "", default_app=default_video_app):
+        label = label or f"Title {title.index}"
+        kind, self.player_name, argv = resolve_player(player, default_app)
+        self.server: StreamServer | None = None
+        self.started = time.monotonic()
+        self.log = tempfile.TemporaryFile()
+        env = reader_env(disc.kind)
+        if kind == "mpv":
+            exe = argv[0] if argv[0] != "flatpak" else "mpv"
+            if argv[0] == "flatpak":
+                cmd = [a for a in argv if not a.startswith("%")]
+                cmd = cmd + mpv_command(disc, title, start, label)[1:]
+            else:
+                cmd = mpv_command(disc, title, start, label, exe)
+            self.how = "opening the disc directly"
+            self.player = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self.log, env=env)
+            return
+        why = cannot_read(disc.kind)
         if why:
             raise PlayError(why)
-        self.player_name = find_player(player)
-        label = label or f"Title {title.index}"
-        self.reader = subprocess.Popen(reader_command(disc, title, start), stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, env=reader_env(disc.kind))
-        self.player = subprocess.Popen(player_command(self.player_name, label),
-                                       stdin=self.reader.stdout, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL)
-        self.reader.stdout.close()      # the player owns the pipe now
-        self.errors = ""
-        threading.Thread(target=self._watch, daemon=True).start()
-
-    def _watch(self):
-        self.player.wait()
-        if self.reader.poll() is None:
-            self.reader.terminate()
-        try:
-            self.errors = self.reader.stderr.read().decode("utf-8", "replace").strip()
-        except Exception:
-            pass
+        reader = reader_command(disc, title, start)
+        if kind == "ffplay":
+            self.how = "through FFmpeg"
+            self.server = StreamServer(reader, env)
+            cmd = [argv[0], "-hide_banner", "-autoexit", "-window_title", label, self.server.url]
+        else:
+            self.how = "streamed from FFmpeg"
+            self.server = StreamServer(reader, env)
+            cmd = exec_with_url(argv, self.server.url)
+        self.player = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self.log, env=env)
 
     @property
     def running(self) -> bool:
         return self.player.poll() is None
 
+    @property
+    def errors(self) -> str:
+        """What went wrong, if anything: reader errors first, then the player's own."""
+        parts = list(self.server.errors) if self.server else []
+        if not self.running and self.player.returncode not in (0, None, -15):
+            try:
+                self.log.seek(0)
+                text = self.log.read().decode("utf-8", "replace").strip()
+            except Exception:
+                text = ""
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+
+    @property
+    def streamed(self) -> int:
+        return self.server.served if self.server else 0
+
     def stop(self):
-        for p in (self.player, self.reader):
-            if p.poll() is None:
-                p.terminate()
+        """Stop the stream (and the player, if Verity is still its parent).  Players that
+        hand off to an already-open window exit at once, so the stream outlives them until
+        the next Play, the next disc or Verity closing."""
+        if self.player.poll() is None:
+            self.player.terminate()
+        if self.server:
+            self.server.stop()

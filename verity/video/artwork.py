@@ -6,7 +6,9 @@
    Verity fetches it from there.  The title's own poster (cover.jpg one level up) is the
    fallback.
 2. TMDB's poster, when there's an API key and a TMDB id.
-3. Whatever image the user loads.
+3. The poster on the film's or show's English Wikipedia page (no key needed).
+4. Whatever image the user loads, pastes or drags in (Search online… opens an image
+   search in the browser to find one).
 
 Saved as poster.jpg where Jellyfin looks for it, and embedded in each MKV as the
 Matroska cover attachment.
@@ -21,6 +23,7 @@ from .identify import USER_AGENT, Identity, _http_json, _tmdb_req
 
 DISCDB_RAW = "https://raw.githubusercontent.com/lfoust/thediscdb-data/main/data"
 TMDB_IMAGES = "https://image.tmdb.org/t/p/w780"
+WIKI_API = "https://en.wikipedia.org/w/api.php"
 
 
 def _get_image(url: str, timeout: float = 20) -> tuple[bytes, str] | None:
@@ -83,6 +86,43 @@ def tmdb_poster_url(ident: Identity, api_key: str, fetch=_http_json) -> str:
     return f"{TMDB_IMAGES}{path}" if path else ""
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def wikipedia_poster_url(ident: Identity, fetch=_http_json) -> tuple[str, str]:
+    """(image URL, page title) of the poster in the Wikipedia article about this film or
+    show, or ('', '')."""
+    if not ident.title:
+        return "", ""
+    what = "television series" if ident.is_series else "film"
+    queries = [f"{ident.title} {ident.year} {what}" if ident.year else f"{ident.title} {what}",
+               ident.title]
+    want = _norm(ident.title)
+    for q in queries:
+        params = {"action": "query", "format": "json", "generator": "search", "gsrsearch": q,
+                  "gsrlimit": "5", "prop": "pageimages", "piprop": "original",
+                  "pilicense": "any", "redirects": "1"}
+        data = fetch(f"{WIKI_API}?{urllib.parse.urlencode(params)}")
+        pages = sorted(((data.get("query") or {}).get("pages") or {}).values(),
+                       key=lambda p: p.get("index", 99))
+        for p in pages:
+            title = p.get("title", "")
+            img = (p.get("original") or {}).get("source", "")
+            # the article must be about this title ("Heat (1995 film)", "Doctor Who")
+            if img and _norm(re.sub(r"\s*\(.*\)$", "", title)) == want \
+                    and not img.lower().endswith((".svg", ".gif")):
+                return img, title
+    return "", ""
+
+
+def image_search_url(ident: Identity) -> str:
+    """A web image search for the box art, for the user to pick from."""
+    q = " ".join(str(x) for x in (ident.title, ident.year or "", ident.release or "",
+                                   "blu-ray cover" if not ident.release else "cover") if x)
+    return "https://www.google.com/search?" + urllib.parse.urlencode({"tbm": "isch", "q": q})
+
+
 def find_box_art(ident: Identity, tmdb_key: str = "", get=_get_image,
                  fetch=_http_json) -> tuple[bytes, str, str] | None:
     """(image bytes, mime type, where it came from) or None."""
@@ -98,4 +138,12 @@ def find_box_art(ident: Identity, tmdb_key: str = "", get=_get_image,
         hit = get(url)
         if hit:
             return hit[0], hit[1], "TMDB poster"
+    try:
+        url, page = wikipedia_poster_url(ident, fetch)
+    except Exception:
+        url = ""
+    if url:
+        hit = get(url)
+        if hit:
+            return hit[0], hit[1], f"Wikipedia ({page})"
     return None

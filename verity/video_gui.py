@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from PyQt6.QtCore import Qt, QTimer, QUrl
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox,
@@ -17,17 +17,47 @@ from .gui import STATUS_COLORS, Worker, start_worker
 
 # The disc contents are a tree, as in MakeMKV: one row per title, with its video, audio
 # and subtitle tracks underneath.  Ticking decides what is ripped and kept.
-(C_TITLE, C_PLAY, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_STATUS,
- C_SHA) = range(11)
+(C_TITLE, C_PLAY, C_LEN, C_SIZE, C_SRC, C_AS, C_SEASON, C_EP, C_NAME, C_FILE, C_STATUS,
+ C_SHA) = range(12)
 C_RIP = C_TITLE
 HEADERS = ["Title", "", "Length", "Size", "Source", "Rip as", "Season", "Ep.", "Name",
-           "Status", "SHA-256"]
+           "File name", "Status", "SHA-256"]
 EDITABLE = (C_SEASON, C_EP, C_NAME)
 TRACK_ICONS = {"video": "🎞", "audio": "🔊", "subtitles": "💬"}
 ROLE_STREAM = Qt.ItemDataRole.UserRole + 1
 AS_KINDS = ["main", "episode", "extra", "skip"]
 AS_LABELS = ["Main feature", "Episode", "Extra", "Skip"]
 BACKENDS = ["auto", "makemkv", "ffmpeg"]
+
+
+class ArtLabel(QLabel):
+    """The box art preview: drop an image file, a picture dragged from a browser, or a
+    link onto it."""
+    dropped = pyqtSignal(object)
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+    def dragEnterEvent(self, e):
+        md = e.mimeData()
+        if md.hasImage() or md.hasUrls() or md.hasText():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        from PyQt6.QtCore import QBuffer, QIODevice
+        md = e.mimeData()
+        if md.hasImage():
+            img = md.imageData()
+            buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "JPG", 92)
+            self.dropped.emit(bytes(buf.data()))
+        elif md.hasUrls():
+            self.dropped.emit(md.urls()[0].toString())
+        elif md.hasText():
+            self.dropped.emit(md.text().strip())
+        e.acceptProposedAction()
 
 
 class VideoTab(QWidget):
@@ -82,13 +112,26 @@ class VideoTab(QWidget):
         g = QGridLayout()
         outer.addLayout(g, 1)
         art_col = QVBoxLayout()
-        self.art_label = QLabel("No box art"); self.art_label.setFixedSize(96, 128)
+        self.art_label = ArtLabel("No box art"); self.art_label.setFixedSize(96, 128)
+        self.art_label.dropped.connect(self.set_art_data)
         self.art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.art_label.setStyleSheet("border: 1px solid palette(mid); color: gray;")
         self.art_label.setWordWrap(True)
         b_art = QPushButton("Load image…"); b_art.clicked.connect(self.load_art)
         b_art.setToolTip("Use your own scan or picture as the box art")
-        art_col.addWidget(self.art_label); art_col.addWidget(b_art); art_col.addStretch()
+        b_find = QToolButton(); b_find.setText("Find art"); b_find.setToolTip(
+            "Look for box art again, search for it online, or paste an image you copied")
+        b_find.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        fm = QMenu(b_find)
+        fm.addAction("Look again (TheDiscDB, TMDB, Wikipedia)", self.find_art_again)
+        fm.addAction("Search Google Images in your browser…", self.search_art_online)
+        fm.addAction("Paste copied image", self.paste_art)
+        b_find.setMenu(fm)
+        b_find.setSizePolicy(b_art.sizePolicy())
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence.StandardKey.Paste, self.art_label, activated=self.paste_art)
+        art_col.addWidget(self.art_label); art_col.addWidget(b_art); art_col.addWidget(b_find)
+        art_col.addStretch()
         outer.addLayout(art_col)
         self.disc_label = QLabel("No disc read yet."); self.disc_label.setWordWrap(True)
         self.disc_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -114,6 +157,9 @@ class VideoTab(QWidget):
         g.addWidget(QLabel("Season"), 3, 2); g.addWidget(self.f_season, 3, 3)
         g.addWidget(QLabel("First episode"), 3, 4); g.addWidget(self.f_first, 3, 5)
         g.addWidget(self.btn_replan, 3, 6)
+        self.f_title.textChanged.connect(self.refresh_file_names)
+        self.f_year.valueChanged.connect(self.refresh_file_names)
+        self.f_type.currentIndexChanged.connect(self.refresh_file_names)
         self.btn_tdb = QPushButton("Add to TheDiscDB…")
         self.btn_tdb.setToolTip("Write the files TheDiscDB's contribution form needs, so this "
                                 "disc is recognised next time (for you and everyone else)")
@@ -129,12 +175,21 @@ class VideoTab(QWidget):
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tree.setUniformRowHeights(False)
         self.tree.itemDoubleClicked.connect(self.on_tree_double_click)
+        self.tree.itemClicked.connect(self.on_tree_click)
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("F2"), self.tree, activated=self.rename_current)
+        self.tree.headerItem().setToolTip(C_NAME, "Click a selected row's name, double-click "
+                                                  "it or press F2 to edit it; right-click → "
+                                                  "Rename… for everything at once")
+        self.tree.headerItem().setToolTip(C_FILE, "The file this title will be saved as")
         self.tree.itemChanged.connect(self.on_tree_item_changed)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.on_tree_menu)
         hh = self.tree.header()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(C_NAME, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(C_FILE, QHeaderView.ResizeMode.Interactive)
+        self.tree.setColumnWidth(C_FILE, 260)
         hh.setSectionResizeMode(C_TITLE, QHeaderView.ResizeMode.Interactive)
         hh.setStretchLastSection(False)
         self.tree.setColumnWidth(C_TITLE, 140)
@@ -297,7 +352,7 @@ class VideoTab(QWidget):
         self.f_title.setText(self.ident.title)
         self.f_year.setValue(self.ident.year or 0)
         self.show_art()
-        if not self.ident.cover and self.cfg.video_box_art and self.ident.source != "manual":
+        if not self.ident.cover and self.cfg.video_box_art and self.ident.title:
             self.fetch_art(self.ident)
         self.f_type.setCurrentIndex(1 if self.ident.is_series else 0)
         self.f_season.setValue(self.ident.season or 1)
@@ -327,6 +382,84 @@ class VideoTab(QWidget):
         self.art_label.setPixmap(QPixmap())
         self.art_label.setText("No box art")
         self.art_label.setToolTip("")
+
+    def find_art_again(self):
+        if not self.ident:
+            return
+        self.read_fields()
+        self.ident.cover = None
+        self.say("Looking for box art…")
+
+        def done(found):
+            if found is self.ident:
+                self.show_art()
+                self.say(f"Box art: {found.cover_source}" if found.cover else
+                         "No box art found. Try Find art → Search Google Images, then copy an "
+                         "image and choose Paste copied image (or drag it onto the box).")
+        from .video.workflow import fetch_art
+        start_worker(self.owner, Worker(fetch_art, self.cfg, self.ident), done, lambda m: None)
+
+    def search_art_online(self):
+        from .video.artwork import image_search_url
+        if not self.ident:
+            return
+        self.read_fields()
+        QDesktopServices.openUrl(QUrl(image_search_url(self.ident)))
+        self.say("Opened an image search. Right-click a cover → Copy image, then come back and "
+                 "choose Find art → Paste copied image (or drag the picture onto the box art).")
+
+    def paste_art(self):
+        from PyQt6.QtCore import QBuffer, QIODevice
+        from PyQt6.QtWidgets import QApplication
+        if not self.ident:
+            return
+        md = QApplication.clipboard().mimeData()
+        img = QApplication.clipboard().image()
+        if not img.isNull():
+            buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "JPG", 92)
+            self.set_art_data(bytes(buf.data()), "image/jpeg", "pasted image")
+        elif md is not None and (md.hasUrls() or md.hasText()):
+            url = md.urls()[0].toString() if md.hasUrls() else md.text().strip()
+            self.art_from_url(url)
+        else:
+            QMessageBox.information(self, "Box art", "There's no image on the clipboard. In the "
+                                    "browser, right-click a picture and choose Copy image.")
+
+    def art_from_url(self, url: str):
+        from .video.artwork import _get_image
+        if url.startswith("file://"):
+            url = QUrl(url).toLocalFile()
+        if os.path.isfile(url):
+            with open(url, "rb") as fh:
+                data = fh.read()
+            self.set_art_data(data, "image/png" if url.lower().endswith(".png") else "image/jpeg",
+                              f"your image ({os.path.basename(url)})")
+            return
+        if not url.startswith(("http://", "https://")):
+            return
+
+        def got(hit):
+            if hit:
+                self.set_art_data(hit[0], hit[1], "image from the web")
+            else:
+                self.say("Couldn't download that image; try Copy image instead of Copy link.")
+        start_worker(self.owner, Worker(_get_image, url), got, lambda m: None)
+
+    def set_art_data(self, data, mime="image/jpeg", source="your image"):
+        if not self.ident:
+            return
+        if isinstance(data, str):            # a dropped URL or path
+            self.art_from_url(data)
+            return
+        from PyQt6.QtGui import QPixmap
+        pm = QPixmap(); pm.loadFromData(data)
+        if pm.isNull():
+            self.say("That isn't an image Verity can use.")
+            return
+        self.ident.cover, self.ident.cover_mime, self.ident.cover_source = data, mime, source
+        self.show_art()
+        self.say(f"Box art: {source}")
 
     def load_art(self):
         if not self.ident:
@@ -396,12 +529,16 @@ class VideoTab(QWidget):
                 ch.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 ch.setText(C_TITLE, "Tracks are listed after ripping with the FFmpeg backend: "
                                     + self.after_rip_rule())
-            self.tree.setItemWidget(it, C_AS, self._kind_combo(plan.kind))
+            combo = self._kind_combo(plan.kind)
+            combo.currentIndexChanged.connect(lambda _i, item=it: self.update_file_name(item))
+            self.tree.setItemWidget(it, C_AS, combo)
             play = QToolButton(); play.setText("▶"); play.setAutoRaise(True)
             play.setToolTip("Play this title from the disc")
             play.clicked.connect(lambda _c=False, title=t: self.play_title(title))
             self.tree.setItemWidget(it, C_PLAY, play)
         self.tree.blockSignals(False)
+        for r in range(self.tree.topLevelItemCount()):
+            self.update_file_name(self.top(r))
         self.tree.collapseAll()
 
     def _kind_combo(self, kind):
@@ -412,11 +549,167 @@ class VideoTab(QWidget):
     def on_tree_double_click(self, item, col):
         if item.parent() is None and col in EDITABLE and not self.ripper:
             self.tree.editItem(item, col)
+        elif item.parent() is None and col == C_FILE and not self.ripper:
+            self.rename_dialog(item)
+
+    def on_tree_click(self, item, col):
+        """A click on the name of the row that's already selected edits it, as in a file manager."""
+        prev = getattr(self, "_last_clicked", None)
+        self._last_clicked = (item, col)
+        if prev == (item, col) and item.parent() is None and col in EDITABLE and not self.ripper:
+            self.tree.editItem(item, col)
+
+    def rename_current(self):
+        item = self.tree.currentItem()
+        if item is None or self.ripper:
+            return
+        if item.parent() is not None:
+            item = item.parent()
+        self.tree.setCurrentItem(item)
+        self.tree.editItem(item, C_NAME)
+
+    def _row_plan(self, item):
+        """The plan the row's cells describe right now (without saving it)."""
+        from .video.identify import TitlePlan
+        tidx = item.data(C_TITLE, Qt.ItemDataRole.UserRole)
+        old = (self.ident.plans.get(tidx) if self.ident else None) or TitlePlan()
+        combo = self.tree.itemWidget(item, C_AS)
+        kind = AS_KINDS[combo.currentIndex()] if combo else old.kind
+        if item.checkState(C_TITLE) != Qt.CheckState.Checked:
+            kind = "skip"
+        first, _, last = item.text(C_EP).strip().partition("-")
+        season = _int(item.text(C_SEASON)) or (self.ident.season if self.ident else 1)
+        return tidx, TitlePlan(kind, item.text(C_NAME).strip(), season, _int(first),
+                               _int(last) or _int(first), old.extra_folder, old.source)
+
+    def update_file_name(self, item):
+        from .video.naming import relative_path
+        if not self.ident or item is None or item.parent() is not None:
+            return
+        tidx, plan = self._row_plan(item)
+        if plan.kind == "skip":
+            item.setText(C_FILE, "")
+            item.setToolTip(C_FILE, "Not ripped")
+            return
+        ident = self.ident
+        saved = (ident.title, ident.year, ident.is_series)
+        try:
+            ident.title = self.f_title.text().strip() or ident.title
+            ident.year = self.f_year.value()
+            ident.is_series = self.f_type.currentIndex() == 1
+            rel = relative_path(ident, plan, tidx)
+        finally:
+            ident.title, ident.year, ident.is_series = saved
+        item.setText(C_FILE, os.path.basename(rel))
+        item.setToolTip(C_FILE, rel + "\nDouble-click to rename.")
+
+    def rename_dialog(self, item):
+        """Rip as / season / episode / name for one title, with the file name it gives."""
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
+        from .video.naming import relative_path
+        if item.parent() is not None:
+            item = item.parent()
+        tidx, plan = self._row_plan(item)
+        d = QDialog(self); d.setWindowTitle(f"Rename title {tidx}")
+        d.setMinimumWidth(520)
+        form = QFormLayout(d)
+        kind = QComboBox(); kind.addItems(AS_LABELS[:3])
+        kind.setCurrentIndex(AS_KINDS.index(plan.kind) if plan.kind != "skip" else 0)
+        season = QSpinBox(); season.setRange(0, 99); season.setValue(plan.season or 1)
+        ep = QLineEdit(item.text(C_EP)); ep.setPlaceholderText("e.g. 3, or 3-4 for a double episode")
+        name = QLineEdit(plan.name)
+        name.setPlaceholderText("Episode title or extra name")
+        preview = QLabel(); preview.setStyleSheet("color: gray;"); preview.setWordWrap(True)
+        done = next((t for t in (self.last_result.titles if self.showing_result and self.last_result
+                                 else []) if t.title.index == tidx and t.path and os.path.exists(t.path)),
+                    None)
+        form.addRow("Rip as", kind); form.addRow("Season", season)
+        form.addRow("Episode", ep); form.addRow("Name", name)
+        form.addRow("File", preview)
+        if done:
+            note = QLabel("This title is already ripped: the file will be renamed and retagged.")
+            note.setWordWrap(True); form.addRow(note)
+
+        def current():
+            from .video.identify import TitlePlan
+            first, _, last = ep.text().strip().partition("-")
+            return TitlePlan(AS_KINDS[kind.currentIndex()], name.text().strip(), season.value(),
+                             _int(first), _int(last) or _int(first), plan.extra_folder, "manual")
+
+        def refresh():
+            self.read_fields()
+            p = current()
+            season.setEnabled(self.ident.is_series)
+            ep.setEnabled(p.kind == "episode")
+            preview.setText(relative_path(self.ident, p, tidx))
+        for w in (name, ep):
+            w.textChanged.connect(refresh)
+        kind.currentIndexChanged.connect(refresh)
+        season.valueChanged.connect(refresh)
+        refresh()
+        name.setFocus(); name.selectAll()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
+        form.addRow(bb)
+        if not d.exec():
+            return
+        p = current()
+        if p.kind == "episode" and not p.episode:
+            QMessageBox.warning(self, "Rename", "An episode needs an episode number.")
+            return
+        self.tree.blockSignals(True)
+        item.setCheckState(C_TITLE, Qt.CheckState.Checked)
+        self.tree.itemWidget(item, C_AS).setCurrentIndex(AS_KINDS.index(p.kind))
+        item.setText(C_SEASON, str(p.season) if self.ident.is_series else item.text(C_SEASON))
+        item.setText(C_EP, ep.text().strip() if p.kind == "episode" else "")
+        item.setText(C_NAME, p.name)
+        self.tree.blockSignals(False)
+        self.ident.plans[tidx] = p
+        self.update_file_name(item)
+        if done:
+            self.rename_ripped(done, p)
+
+    def _rename_done_title(self, item):
+        """Editing a name in the tree after the rip renames the ripped file too."""
+        if not (self.showing_result and self.last_result and self.ident):
+            return
+        tidx, plan = self._row_plan(item)
+        tr = next((t for t in self.last_result.titles
+                   if t.title.index == tidx and t.path and os.path.exists(t.path)), None)
+        if tr and plan.kind != "skip" and (plan.name, plan.season, plan.episode, plan.last_episode) != \
+                (tr.plan.name, tr.plan.season, tr.plan.episode, tr.plan.last_episode):
+            plan.kind = tr.plan.kind if plan.kind == "skip" else plan.kind
+            self.ident.plans[tidx] = plan
+            self.rename_ripped(tr, plan)
+
+    def refresh_file_names(self, *_):
+        for r in range(self.tree.topLevelItemCount()):
+            self.update_file_name(self.top(r))
+
+    def rename_ripped(self, tr, plan):
+        from .video.naming import rename_ripped
+        try:
+            new, warn = rename_ripped(self.rip_out_dir, self.ident, plan, tr.title.index, tr.path,
+                                      nfo=self.cfg.video_write_nfo)
+        except OSError as exc:
+            QMessageBox.warning(self, "Rename", f"Couldn't rename {tr.path}:\n{exc}")
+            return
+        if new != tr.path:
+            self.say(f"Renamed {os.path.basename(tr.path)} → {new}")
+        tr.path, tr.plan = new, plan
+        if warn:
+            self.say("note: " + warn)
 
     def on_tree_item_changed(self, item, col):
-        """Keep self.drops in step with the track checkboxes."""
+        """Keep self.drops in step with the track checkboxes, and the file name with the name."""
         parent = item.parent()
-        if parent is None or col != C_TITLE:
+        if parent is None:
+            if col in (C_TITLE, C_SEASON, C_EP, C_NAME):
+                self.update_file_name(item)
+            if col in (C_SEASON, C_EP, C_NAME) and not self.ripper:
+                self._rename_done_title(item)
+            return
+        if col != C_TITLE:
             return
         sidx = item.data(C_TITLE, ROLE_STREAM)
         if sidx is None or not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
@@ -450,6 +743,9 @@ class VideoTab(QWidget):
         if not title:
             return
         m = QMenu(self)
+        if not self.ripper:
+            m.addAction("Rename…", lambda: self.rename_dialog(item))
+            m.addSeparator()
         m.addAction("▶ Play from the start", lambda: self.play_title(title))
         for frac, label in ((0.25, "a quarter of the way in"), (0.5, "the middle"),
                             (0.9, "near the end (credits)")):
@@ -483,24 +779,52 @@ class VideoTab(QWidget):
             return
         if not self.disc:
             return
-        if self.preview and self.preview.running:
-            self.preview.stop()
+        self.stop_preview()
         plan = self.ident.plans.get(title.index) if self.ident else None
         label = f"Title {title.index} ({title.duration_str})" + (f" – {plan.name}" if plan and plan.name else "")
         try:
-            self.preview = Preview(self.disc, title, start, label=label)
+            self.preview = Preview(self.disc, title, start, player=self.cfg.video_player, label=label)
         except (PlayError, OSError) as exc:
             QMessageBox.warning(self, "Play", str(exc))
             return
-        self.say(f"Playing title {title.index} in {self.preview.player_name}"
+        self.say(f"Playing title {title.index} in {self.preview.player_name} ({self.preview.how})"
                  + (f" from {int(start // 60)}:{int(start % 60):02d}" if start else "")
-                 + ". Close the player when you've seen enough.")
-        QTimer.singleShot(4000, self._check_preview)
+                 + ". It can take up to a minute to start while the disc spins up.")
+        self._preview_checks = 0
+        self._preview_reported = False
+        QTimer.singleShot(2000, self._check_preview)
+
+    def stop_preview(self):
+        if self.preview:
+            self.preview.stop()
+            self.preview = None
 
     def _check_preview(self):
+        """Watch a new preview for a minute and say what went wrong, if anything."""
         p = self.preview
-        if p and not p.running and p.errors:
-            self.say("Playback stopped: " + p.errors.splitlines()[-1])
+        if not p or self._preview_reported:
+            return
+        self._preview_checks += 1
+        err = p.errors
+        if err:
+            self._preview_reported = True
+            last = [ln for ln in err.splitlines() if ln.strip()][-3:]
+            self.say("Playback failed: " + " | ".join(last))
+            hint = ""
+            low = err.lower()
+            if any(w in low for w in ("aacs", "bd+", "encrypt", "css", "libmmbd", "key")):
+                hint = ("\n\nThe disc is encrypted and the player couldn't decrypt it. For "
+                        "Blu-ray, MakeMKV's libmmbd is used when it's installed; for DVD, "
+                        "install libdvdcss (RPM Fusion tainted repository).")
+            QMessageBox.warning(self, "Play", "The title couldn't be played:\n\n"
+                                + "\n".join(last) + hint)
+            return
+        if self._preview_checks >= 30:
+            if p.server and not p.streamed and not p.running:
+                self.say(f"{p.player_name} didn't open the stream. Try another player in "
+                         "Options → Settings → Video player.")
+            return
+        QTimer.singleShot(2000, self._check_preview)
 
     # ------------------------------------------------------------------ audio / subtitle tracks
     def edit_languages(self):
@@ -540,8 +864,7 @@ class VideoTab(QWidget):
         self.titles, self.candidates, self.drops = [], [], {}
         self.scan_log = []
         self.auto = self.showing_result = False
-        if self.preview and self.preview.running:
-            self.preview.stop()
+        self.stop_preview()
         self.tree.clear()
         self.match_combo.blockSignals(True); self.match_combo.clear()
         self.match_combo.blockSignals(False)
@@ -712,6 +1035,7 @@ class VideoTab(QWidget):
         if getattr(self.backend, "blocked", ""):
             warn(self.backend.blocked)
             return
+        self.stop_preview()                  # the rip needs the drive
         chosen = [t for t in self.titles if self.ident.plans[t.index].kind != "skip"]
         if not chosen:
             warn("Tick at least one title.", True)
@@ -731,6 +1055,7 @@ class VideoTab(QWidget):
             for c in (C_STATUS, C_SHA):
                 self.top(r).setText(c, "")
         d = self.current_drive()
+        self.rip_out_dir = self.cfg.video_output_dir
         worker = Worker(lambda: self.ripper.run())
         self.ripper = VideoRipper(self.cfg, self.disc, self.backend, self.titles, self.ident,
                                   self.cfg.video_output_dir, d.label if d and self.disc.device else "",
@@ -892,6 +1217,7 @@ class VideoTab(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.last_result.base_dir))
 
     def shutdown(self):
+        self.stop_preview()
         if self.ripper:
             self.ripper.cancel()
         self.cfg.video_output_dir = self.out_edit.text().strip() or self.cfg.video_output_dir
