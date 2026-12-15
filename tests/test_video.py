@@ -804,7 +804,9 @@ def test_find_box_art_order():
     hit = find_box_art(tmdb, "k" * 32, get=lambda u: (jpeg, "image/jpeg") if "image.tmdb.org" in u else None,
                        fetch=lambda url, body=None, headers=None: {"poster_path": "/abc.jpg"})
     assert hit[2] == "TMDB poster"
-    assert find_box_art(Identity("X", source="manual")) is None
+    # nothing found anywhere -> None (stubbed so the test never touches the network)
+    assert find_box_art(Identity("X", source="manual"), get=lambda u: None,
+                        fetch=lambda url, body=None, headers=None: {}) is None
 
 
 def test_box_art_saved_and_embedded(tmp_path, fake_makemkv):
