@@ -375,9 +375,8 @@ MIT licensed.
 
 ## Release announcements
 
-`.github/workflows/discord-release.yml` posts each published release to Discord. It needs
-the channel's webhook URL saved as the repository secret `DISCORD_WEBHOOK`. *Run workflow*
-on the Actions tab (Discord release announcement) announces an existing release by its tag.
+Wildo Bot announces each published release in the #linux-apps channel on Discord, the same
+way it does for the other apps.
 
 ## Support
 
