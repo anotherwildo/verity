@@ -1,4 +1,6 @@
 name = "verity-db"
+# Anotherwildo@gmail.com's Account, served at https://verity-db.williammaitland.net
+account_id = "8505e3588e64db47d33deb91beab9c46"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
@@ -6,4 +8,8 @@ compatibility_date = "2026-12-01"
 binding = "DB"
 database_name = "verity-db"
 # The verity-db database in your Cloudflare account (tables already created).
-database_id = "3bc41028-b9db-43d5-bf7b-3e739cec33bf"
+database_id = "baeacde3-a4f5-4a08-ad10-16045f20416f"
+
+[[routes]]
+pattern = "verity-db.williammaitland.net"
+custom_domain = true

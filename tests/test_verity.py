@@ -582,3 +582,14 @@ def test_gui_fills_tags_from_lookup(monkeypatch, tmp_path):
     assert w.f_album.text() == "Kind Of Blue" and w.f_artist.text() == "Miles Davis"
     assert w.table.item(0, gui.COL_TITLE).text() == "So What"
     w.close()
+
+
+def test_old_rip_database_address_is_moved(tmp_path, monkeypatch):
+    import json
+    from verity import config
+    f = tmp_path / "config.json"
+    f.write_text(json.dumps({"veritydb_url": "https://verity-db.wildos-world.workers.dev/"}))
+    monkeypatch.setattr(config, "CONFIG_FILE", str(f))
+    assert config.Config.load().veritydb_url == "https://verity-db.williammaitland.net"
+    f.write_text(json.dumps({"veritydb_url": "https://my-own.example.org"}))
+    assert config.Config.load().veritydb_url == "https://my-own.example.org"

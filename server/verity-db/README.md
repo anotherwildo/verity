@@ -42,8 +42,9 @@ the default for everyone, set `veritydb_url` in `verity/config.py` before the ne
 Don't change the `SALT` secret after people have started submitting. If you do, everyone's
 earlier submissions will look like they came from someone else.
 
-You can also put the Worker on your own domain, for example `db.williammaitland.net`
-(Cloudflare dashboard → Workers → verity-db → Settings → Domains & Routes).
+The public server runs at **https://verity-db.williammaitland.net** (the custom domain is
+set in `wrangler.toml`). Verity 1.6.3 and later move settings that still use the old
+`verity-db.wildos-world.workers.dev` address to it automatically.
 
 ## API
 
