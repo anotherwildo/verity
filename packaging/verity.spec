@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.6.2
+%global fallback_version 1.6.3
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -68,6 +68,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Wed Dec 16 2026 anotherwildo - 1.6.3-1
+- The Verity rip database moved to https://verity-db.williammaitland.net; settings using the old address follow it automatically
+
 * Sun Dec 13 2026 anotherwildo - 1.6.2-1
 - Fix: CD tags and covers found by MusicBrainz / GnuDB weren't filled in
 - Search… finds CDs by artist and album (MusicBrainz, Discogs) or a Discogs link

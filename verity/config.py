@@ -9,6 +9,11 @@ CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("
                           "verity")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
+# Old addresses of the Verity rip database, and where it lives now.
+MOVED_DB_URLS = {
+    "https://verity-db.wildos-world.workers.dev": "https://verity-db.williammaitland.net",
+}
+
 
 def default_user_dir(kind: str, fallback: str) -> str:
     try:
@@ -72,7 +77,7 @@ class Config:
     video_player: str = "system"         # system | mpv | vlc | ffplay (for ▶ Play)
 
     # ---- Verity rip database (checksums of DVD / Blu-ray rips, like AccurateRip)
-    veritydb_url: str = ""               # e.g. https://verity-db.<account>.workers.dev
+    veritydb_url: str = ""               # e.g. https://verity-db.williammaitland.net
     veritydb_submit: bool = False        # share checksums of good rips (opt-in)
     veritydb_install: str = ""           # random id, generated on first use
     video_rip_extras: bool = True        # rip titles TheDiscDB lists as extras
@@ -101,7 +106,11 @@ class Config:
         except (OSError, ValueError):
             return cls()
         names = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in raw.items() if k in names})
+        cfg = cls(**{k: v for k, v in raw.items() if k in names})
+        # The rip database moved to its own address in 1.6.3; follow it.
+        if cfg.veritydb_url.rstrip("/") in MOVED_DB_URLS:
+            cfg.veritydb_url = MOVED_DB_URLS[cfg.veritydb_url.rstrip("/")]
+        return cfg
 
     def save(self) -> None:
         os.makedirs(CONFIG_DIR, exist_ok=True)
