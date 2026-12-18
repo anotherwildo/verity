@@ -22,4 +22,5 @@ verity = "verity.cli:main"
 packages = ["verity", "verity.video", "verity.vinyl", "verity.server"]
 
 [tool.setuptools.package-data]
+verity = ["support/*.png"]
 "verity.server" = ["page.html"]
