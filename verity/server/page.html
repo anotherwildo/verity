@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verity</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --ok: #2a9d4b; --bad: #d33; --warn: #c80; }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: 16px; max-width: 1100px; margin: auto; }
+  h1 { font-size: 20px; margin: 0 0 12px; } h2 { font-size: 16px; margin: 20px 0 8px; }
+  .drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .muted { opacity: .65; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr.job { cursor: pointer; } tr.job:hover { background: #8881; }
+  .state { font-weight: 600; text-transform: capitalize; }
+  .done { color: var(--ok); } .failed, .cancelled { color: var(--bad); } .needs_review { color: var(--warn); }
+  progress { width: 120px; }
+  button { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: #8882; cursor: pointer; }
+  button + button { margin-left: 4px; }
+  pre { white-space: pre-wrap; font-size: 12.5px; max-height: 420px; overflow: auto; background: #8881; padding: 10px; border-radius: 8px; }
+  #tokenbox { display: none; }
+</style>
+</head>
+<body>
+<h1>Verity</h1>
+<div id="tokenbox" class="card">
+  <p>Paste the token that <code>verity serve</code> printed (it's also <code>server_token</code> in
+  ~/.config/verity/config.json):</p>
+  <input id="token" size="40"> <button onclick="saveToken()">Use</button>
+</div>
+<div id="app">
+  <h2>Drives</h2>
+  <div class="drives" id="drives"></div>
+  <h2>Queue</h2>
+  <table><thead><tr><th>#</th><th>Disc</th><th>State</th><th>Progress</th><th></th></tr></thead>
+    <tbody id="jobs"></tbody></table>
+  <div id="detail"></div>
+</div>
+<script>
+let token = "";
+try {
+  const m = location.hash.match(/token=([^&]+)/);
+  if (m) { localStorage.setItem("verity-token", decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname); }
+  token = localStorage.getItem("verity-token") || "";
+} catch (e) {
+  const m = location.hash.match(/token=([^&]+)/); token = m ? decodeURIComponent(m[1]) : "";
+}
+let selected = null, lastEvent = 0;
+
+function saveToken() {
+  token = document.getElementById("token").value.trim();
+  try { localStorage.setItem("verity-token", token); } catch (e) {}
+  refresh();
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, Object.assign({}, opts, { headers: Object.assign(
+    { "Authorization": "Bearer " + token, "Content-Type": "application/json" }, opts.headers || {}) }));
+  if (r.status === 401) { document.getElementById("tokenbox").style.display = "block"; throw new Error("token"); }
+  document.getElementById("tokenbox").style.display = "none";
+  const t = r.headers.get("Content-Type") || "";
+  return t.includes("json") ? r.json() : r.text();
+}
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === "onclick") e.onclick = v; else if (k === "class") e.className = v; else e.setAttribute(k, v); }
+  for (const k of kids) e.append(k instanceof Node ? k : document.createTextNode(k ?? ""));
+  return e;
+}
+function btn(text, fn) { return el("button", { onclick: (ev) => { ev.stopPropagation(); fn(); } }, text); }
+async function act(path, body) { await api(path, { method: "POST", body: JSON.stringify(body || {}) }); refresh(); }
+
+async function refresh() {
+  if (!token) { document.getElementById("tokenbox").style.display = "block"; return; }
+  try {
+    const [st, js] = await Promise.all([api("/api/status"), api("/api/jobs")]);
+    const dv = document.getElementById("drives"); dv.replaceChildren();
+    for (const d of st.drives) {
+      const disc = { audio: "Audio CD", dvd: "DVD", bluray: "Blu-ray", data: "Data disc" }[d.disc] || (d.disc ? d.disc : "Empty");
+      const busy = d.job ? `Ripping job ${d.job}` : d.queued ? `Job ${d.queued} waiting` : "Idle";
+      const card = el("div", { class: "card" }, el("b", {}, d.label.replace(" (" + d.device + ")", "")), el("div", { class: "muted" }, d.device),
+                      el("div", {}, disc + " · " + busy));
+      const row = el("div", { style: "margin-top:6px" });
+      if (!d.job && !d.queued) {
+        if (d.disc === "audio") row.append(btn("Rip CD", () => act("/api/jobs", { kind: "cd", drive: d.device })));
+        if (d.disc === "dvd" || d.disc === "bluray") row.append(btn("Rip disc", () => act("/api/jobs", { kind: "video", drive: d.device })));
+        if (d.disc) row.append(btn("Eject", () => act("/api/drives/eject", { drive: d.device })));
+      }
+      card.append(row); dv.append(card);
+    }
+    if (!st.drives.length) dv.append(el("div", { class: "muted" }, "No optical drives found."));
+    const tb = document.getElementById("jobs"); tb.replaceChildren();
+    for (const j of js.jobs) {
+      const actions = el("td");
+      if (j.state === "queued" || j.state === "running") actions.append(btn("Cancel", () => act(`/api/jobs/${j.id}/cancel`)));
+      if (j.state === "needs_review") actions.append(btn("Rip anyway", () => act(`/api/jobs/${j.id}/retry`, { params: { require_match: false } })));
+      if (["failed", "cancelled", "done", "needs_review"].includes(j.state)) {
+        actions.append(btn("Retry", () => act(`/api/jobs/${j.id}/retry`)));
+        actions.append(btn("Remove", async () => { await api(`/api/jobs/${j.id}`, { method: "DELETE" }); refresh(); }));
+      }
+      const prog = j.state === "running" ? el("progress", { max: 1, value: j.progress }) : "";
+      const note = j.error || (j.result && j.result.summary) || "";
+      tb.append(el("tr", { class: "job", onclick: () => { selected = j.id; lastEvent = 0; showDetail(true); } },
+        el("td", {}, String(j.id)),
+        el("td", {}, j.title || (j.kind === "cd" ? "Audio CD" : "Disc"), el("div", { class: "muted" }, `${j.kind} · ${j.drive || (j.params.path || "")} · ${j.source}`)),
+        el("td", {}, el("span", { class: "state " + j.state }, j.state.replace("_", " ")), el("div", { class: "muted" }, note)),
+        el("td", {}, prog, el("div", { class: "muted" }, j.phase || "")), actions));
+    }
+    if (!js.jobs.length) tb.append(el("tr", {}, el("td", { colspan: 5, class: "muted" }, "Nothing queued. Insert a disc, or press Rip on a drive.")));
+    if (selected) showDetail(false);
+  } catch (e) { if (e.message !== "token") console.error(e); }
+}
+let events = [];
+async function showDetail(reset) {
+  if (reset) events = [];
+  const r = await api(`/api/jobs/${selected}/events?after=${lastEvent}`);
+  for (const ev of r.events) { events.push(ev); lastEvent = ev.id; }
+  const box = document.getElementById("detail");
+  const pre = el("pre", {}, events.map(e => new Date(e.ts * 1000).toLocaleTimeString() + "  " + e.text).join("\n"));
+  box.replaceChildren(el("h2", {}, `Job ${selected}`), btn("Show log", async () => {
+    box.append(el("pre", {}, await api(`/api/jobs/${selected}/log`))); }), btn("Close", () => { selected = null; box.replaceChildren(); }), pre);
+  pre.scrollTop = pre.scrollHeight;
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.7.0
+%global fallback_version 1.8.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -14,6 +14,7 @@ Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 BuildRequires:  python3-devel
 BuildRequires:  desktop-file-utils
+BuildRequires:  systemd-rpm-macros
 BuildRequires:  python3dist(pytest)
 BuildRequires:  flac
 
@@ -57,6 +58,7 @@ checksums.
 %pyproject_save_files -L verity
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications \
     packaging/io.github.verity.Verity.desktop
+install -Dm644 packaging/verity.service %{buildroot}%{_userunitdir}/verity.service
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Verity.desktop
@@ -68,8 +70,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %doc README.md
 %{_bindir}/verity
 %{_datadir}/applications/io.github.verity.Verity.desktop
+%{_userunitdir}/verity.service
 
 %changelog
+* Fri Dec 18 2026 anotherwildo - 1.8.0-1
+- verity serve: background rip queue with one worker per drive (drives rip at the same
+  time), discs queued when inserted, unknown discs held for review, survives restarts
+- Web page and JSON API (token protected); verity queue list/add/follow/cancel/retry/log
+- systemd user service: systemctl --user enable --now verity
+
 * Fri Dec 18 2026 anotherwildo - 1.7.0-1
 - Vinyl & Tape tab: record sides from USB turntables or audio interfaces (24-bit, up to
   192 kHz), check for clipping and dropouts, find tracks, tag from MusicBrainz/Discogs by

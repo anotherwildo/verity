@@ -231,6 +231,45 @@ Verity ripped, the disc's `.sha256` file is updated and the change is noted in i
 Files that aren't MKV are copied the same way with FFmpeg and keep their own format, or
 become MKV with **Convert other formats to MKV**.
 
+## Rip queue and several drives (`verity serve`)
+
+Verity can run in the background as a service: every drive gets its own worker, so two
+or three drives rip at the same time, and discs queue up per drive. Insert a disc and it
+is queued by itself; a recognised disc is ripped, tagged, verified and ejected with your
+usual settings, and one that isn't recognised waits in **Needs review** instead of being
+ripped with the wrong names.
+
+```bash
+verity serve                       # or: systemctl --user enable --now verity
+```
+
+It prints an address like `http://localhost:8642/#token=…`. Open it for the queue page:
+drives, what each is doing, progress, the log of every job, and buttons to rip, cancel,
+retry or **Rip anyway** (with guessed names). From a terminal:
+
+```bash
+verity queue                       # drives and jobs
+verity queue add cd /dev/sr1       # queue a rip by hand
+verity queue add video --path ~/Backups/MOVIE.iso
+verity queue follow 12             # watch a job
+verity queue retry 12 --allow-unknown
+verity queue log 12
+```
+
+What gets queued when a disc goes in is set in `~/.config/verity/config.json`:
+`server_auto_cd` and `server_auto_video` are `matched` (the default: recognised discs are
+ripped, others wait for review), `always`, or `off`. Jobs use the same settings as the
+window (output folders, formats, offsets), so set those up there first, including each
+drive's read offset. The queue is kept in `queue.db`, so jobs interrupted by a restart
+start again.
+
+The service listens on this computer only. To reach it from your phone or another
+computer, set `server_host` to `0.0.0.0` (keep the token private; every API call needs
+it). Don't rip in the window and the service on the same drive at the same time.
+
+The JSON API (`/api/status`, `/api/jobs`, `/api/jobs/<id>/events`, …) is described at the
+top of `verity/server/api.py`.
+
 ## Vinyl and tape
 
 The **Vinyl & Tape** tab records records (and cassettes, reel-to-reel and DAT) side by

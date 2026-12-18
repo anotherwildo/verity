@@ -56,6 +56,12 @@ class Config:
     accuraterip: bool = True
     use_gnudb: bool = True
     discogs_token: str = ""
+    # ---- background service (verity serve)
+    server_host: str = "127.0.0.1"       # 0.0.0.0 to reach it from other computers
+    server_port: int = 8642
+    server_token: str = ""               # generated on first start
+    server_auto_cd: str = "matched"      # off | matched | always: queue CDs when inserted
+    server_auto_video: str = "matched"   # same for DVD / Blu-ray
     tracks_to_mkv: bool = False          # Tracks tab: save MP4/AVI… edits as MKV
     # ---- vinyl & tape
     vinyl_input: str = ""                # PipeWire node name
