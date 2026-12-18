@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 
 from . import __version__
 from .config import Config
+from .support import add_support_actions
 from .metadata import AlbumMeta, TrackMeta
 
 STATUS_COLORS = {"ok": "#2e9e4f", "suspicious": "#d08a00", "failed": "#c0392b", "skipped": "#888888",
@@ -519,12 +520,9 @@ class MainWindow(QMainWindow):
             theme_menu.addAction(act)
 
         about = QAction("About Verity", self); about.triggered.connect(self.about)
-        donate = QAction("Support Verity…", self)
-        donate.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(DONATE_URL)))
         help_menu = self.menuBar().addMenu("&Help")
         help_menu.addAction(about)
-        help_menu.addSeparator()
-        help_menu.addAction(donate)
+        add_support_actions(help_menu, self, "Verity")
         self.statusBar().showMessage("Ready")
 
     # ------------------------------------------------------------------ logging
