@@ -98,7 +98,7 @@ def _with_disk(cfg, ctx, job, attr: str, need_bytes: int, rip) -> dict:
 
 
 # settings a job may change for itself
-OVERRIDES = {"output_dir", "video_output_dir", "output_format", "flac_level", "test_and_copy",
+OVERRIDES = {"output_dir", "video_output_dir", "video_movies_dir", "video_shows_dir", "output_format", "flac_level", "test_and_copy",
              "detect_gaps", "rip_htoa", "eject_when_done", "keep_audio_langs", "keep_sub_langs",
              "video_deep_check", "video_box_art", "video_retry_suspicious"}
 
@@ -255,12 +255,17 @@ def run_video(cfg: Config, job, ctx: JobContext) -> dict:
         raise review("Nothing to rip: no title was picked for this disc.", cands)
     need = int(sum((t.size or t.duration * 4_000_000) for t in chosen) * 1.1) + 500_000_000
 
-    def rip():
-        return _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p)
-    return _with_disk(cfg, ctx, job, "video_output_dir", need, rip)
+    from ..video.naming import existing_folder, library_attr, show_folder
+    attr = library_attr(cfg, ident)
+    found = existing_folder(getattr(cfg, attr), show_folder(ident))
+    if found != show_folder(ident):
+        ident.folder = found
+        ctx.say(f"Adding to the existing folder {found}")
+    return _with_disk(cfg, ctx, job, attr, need, lambda: _rip_video(
+        cfg, ctx, job, disc, backend, titles, ident, chosen, path, p, getattr(cfg, attr)))
 
 
-def _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p) -> dict:
+def _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p, out_dir) -> dict:
     from ..toc import eject
     from ..video.ripper import VideoRipper
     done = {"n": 0}
@@ -278,7 +283,7 @@ def _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p) -> 
             ctx.say(kw.get("text", ""))
 
     drops = {int(k): set(v) for k, v in (p.get("drops") or {}).items()} if p.get("drops") else None
-    ripper = VideoRipper(cfg, disc, backend, titles, ident, cfg.video_output_dir,
+    ripper = VideoRipper(cfg, disc, backend, titles, ident, out_dir,
                          "" if path else _drive(job.drive).label, on_event=on_event,
                          **({"drops": drops} if drops is not None else {}))
     ctx.on_cancel(ripper.cancel)

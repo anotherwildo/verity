@@ -190,6 +190,11 @@ class VideoRipper:
     def run(self) -> VideoRipResult:
         if getattr(self.backend, "blocked", ""):
             raise RuntimeError(self.backend.blocked)
+        if not self.ident.folder:       # rip into the library's existing folder for this title
+            from .naming import existing_folder
+            name = show_folder(self.ident)
+            found = existing_folder(self.out_dir, name)
+            self.ident.folder = found if found != name else ""
         res = VideoRipResult(base_dir=os.path.join(self.out_dir, show_folder(self.ident)))
         # its own temporary folder, even when several rips run in one process (verity serve)
         os.makedirs(self.out_dir, exist_ok=True)

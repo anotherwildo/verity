@@ -85,6 +85,8 @@ class Config:
 
     # ---- video discs (DVD / Blu-ray / UHD)
     video_output_dir: str = field(default_factory=lambda: default_user_dir("VIDEOS", "~/Videos"))
+    video_movies_dir: str = ""           # movies go here when set (else video_output_dir)
+    video_shows_dir: str = ""            # TV series go here when set (else video_output_dir)
     video_backend: str = "auto"          # auto | makemkv | ffmpeg
     video_min_length: int = 120          # seconds; shorter titles are ignored
     video_deep_check: bool = False       # decode every rip with FFmpeg to look for errors

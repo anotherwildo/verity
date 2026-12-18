@@ -27,8 +27,43 @@ def safe(name: str) -> str:
 
 
 def show_folder(ident: Identity) -> str:
+    if ident.folder:
+        return ident.folder
     base = safe(ident.title or "Unknown")
     return f"{base} ({ident.year})" if ident.year else base
+
+
+def library_dir(cfg, ident: Identity) -> str:
+    """Where this disc goes: the movies or TV shows folder, if set, else the video folder."""
+    d = cfg.video_shows_dir if ident.is_series else cfg.video_movies_dir
+    return d or cfg.video_output_dir
+
+
+def library_attr(cfg, ident: Identity) -> str:
+    """The setting library_dir() used (for code that swaps it for a staging folder)."""
+    if ident.is_series and cfg.video_shows_dir:
+        return "video_shows_dir"
+    if not ident.is_series and cfg.video_movies_dir:
+        return "video_movies_dir"
+    return "video_output_dir"
+
+
+def existing_folder(base: str, name: str) -> str:
+    """The library's own folder for this title if it already has one: same name in any
+    case, or with Jellyfin/Plex id tags ("Doctor Who (1963) {tvdb-761481}").  Otherwise
+    the new name."""
+    try:
+        entries = [e for e in os.listdir(base) if os.path.isdir(os.path.join(base, e))]
+    except OSError:
+        return name
+    low = name.lower()
+    for e in entries:
+        if e.lower() == low:
+            return e
+    for e in sorted(entries):
+        if e.lower().startswith((low + " {", low + " [")):
+            return e
+    return name
 
 
 def relative_path(ident: Identity, plan: TitlePlan, title_index: int) -> str:

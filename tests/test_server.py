@@ -449,3 +449,50 @@ def test_serial_mode_takes_turns(svc, tmp_path):
     r = sorted(_spans(log, "rip", "ripped").values())
     assert r[0][1] <= r[1][0] + 0.01
     assert any("Waiting for another rip" in e["text"] for j in (a, b) for e in s.store.events(j.id))
+
+
+def test_series_go_to_the_shows_library_and_existing_folders(tmp_path, monkeypatch):
+    from test_video import FAKE_MAKEMKV, _bd, HAVE_FFMPEG
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg missing")
+    import json
+    from verity.video import makemkv as mk
+    from verity.video import naming
+    from verity.video import ripper as vr
+    from verity.video import workflow
+    from verity.video.identify import Identity, TitlePlan
+    shows, movies = tmp_path / "TV Shows", tmp_path / "Movies"
+    (shows / "Test Show (2008) {tvdb-761481}" / "Season 01").mkdir(parents=True)
+    movies.mkdir()
+    assert naming.existing_folder(str(shows), "Test Show (2008)") == "Test Show (2008) {tvdb-761481}"
+    assert naming.existing_folder(str(shows), "test show (2008)") == "Test Show (2008) {tvdb-761481}"
+    assert naming.existing_folder(str(shows), "Other (2001)") == "Other (2001)"
+    cfg = Config(video_output_dir=str(tmp_path / "Videos"), video_movies_dir=str(movies),
+                 video_shows_dir=str(shows), video_box_art=False, veritydb_url="")
+    assert naming.library_dir(cfg, Identity("X", is_series=True)) == str(shows)
+    assert naming.library_dir(cfg, Identity("X")) == str(movies)
+    exe = tmp_path / "makemkvcon"; exe.write_text(FAKE_MAKEMKV); exe.chmod(0o755)
+    conf = tmp_path / "fake.json"
+    conf.write_text(json.dumps({"titles": [
+        {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3}],
+        "argv_log": str(tmp_path / "argv.log")}))
+    monkeypatch.setenv("FAKE_MKV", str(conf))
+    monkeypatch.setattr(vr, "pick_backend", lambda cfg, kind, require=True: mk.MakeMKV(min_length=0, binary=str(exe)))
+    monkeypatch.setattr(workflow, "identify_disc", lambda *a, **k: (
+        [Identity("Test Show", 2008, is_series=True, source="TheDiscDB",
+                  plans={0: TitlePlan("episode", "Pilot", 1, 1, 1)})], []))
+    disc = _bd(tmp_path)
+    store = JobStore(str(tmp_path / "q.db"))
+    s = Service(store, lambda: cfg, drives=lambda: [], watch=False,
+                watcher_factory=lambda d: FakeWatcher(d, {}), poll=0.02)
+    s.start()
+    try:
+        j = s.add("video", "", {"path": disc.root})
+        wait(lambda: store.get(j.id).state in ("done", "failed"), 60)
+        job = store.get(j.id)
+        assert job.state == "done", job.error
+        f = job.result["tracks"][0]["file"]
+        assert f == str(shows / "Test Show (2008) {tvdb-761481}" / "Season 01" / "Test Show S01E01 - Pilot.mkv"), f
+        assert os.path.exists(f) and not os.path.exists(tmp_path / "Videos" / "Test Show (2008)")
+    finally:
+        s.stop(); store.close()

@@ -71,6 +71,7 @@ class Identity:
     release: str = ""               # e.g. "The Complete Series (Blu-ray)"
     disc_name: str = ""             # e.g. "Season 1 Disc 1"
     release_slug: str = ""          # TheDiscDB release folder, for its box art
+    folder: str = ""                # existing library folder to rip into ("" = Title (Year))
     cover: bytes | None = None      # box art / poster
     cover_mime: str = "image/jpeg"
     cover_source: str = ""

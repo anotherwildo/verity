@@ -1055,10 +1055,11 @@ class VideoTab(QWidget):
             for c in (C_STATUS, C_SHA):
                 self.top(r).setText(c, "")
         d = self.current_drive()
-        self.rip_out_dir = self.cfg.video_output_dir
+        from .video.naming import library_dir
+        self.rip_out_dir = library_dir(self.cfg, self.ident)
         worker = Worker(lambda: self.ripper.run())
         self.ripper = VideoRipper(self.cfg, self.disc, self.backend, self.titles, self.ident,
-                                  self.cfg.video_output_dir, d.label if d and self.disc.device else "",
+                                  self.rip_out_dir, d.label if d and self.disc.device else "",
                                   on_event=lambda kind, **kw: worker.rip_event.emit(kind, kw),
                                   drops=self.drops)
         self.rip_was_auto = auto

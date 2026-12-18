@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.8.0
+%global fallback_version 1.8.1
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -73,6 +73,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_userunitdir}/verity.service
 
 %changelog
+* Fri Dec 18 2026 anotherwildo - 1.8.1-1
+- Separate folders for movies and TV shows (Options → Settings, or /movies and /shows in Docker)
+- New episodes go into a show's existing folder, also one tagged like "Show (Year) {tvdb-…}"
+
 * Fri Dec 18 2026 anotherwildo - 1.8.0-1
 - verity serve: background rip queue with one worker per drive (drives rip at the same
   time), discs queued when inserted, unknown discs held for review, survives restarts
