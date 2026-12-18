@@ -1333,4 +1333,33 @@ def run() -> int:
         apply_theme(app, cfg_theme)
     w = MainWindow()
     w.show()
+    check_mac_tools(w)
     return app.exec()
+
+
+_keep: list = []
+
+
+def check_mac_tools(parent, force: bool = False):
+    """On a Mac, say once which Homebrew tools (and MakeMKV) are still missing."""
+    from . import platform as plat
+    if not (plat.IS_MAC or force):
+        return None
+    missing = plat.missing_tools()
+    if not missing:
+        return None
+    rows = "".join(f"<li><b>{t}</b>: {why}</li>" for t, why, _ in missing)
+    brew = plat.brew_command(missing)
+    text = (f"<p>Verity uses these tools, which aren't installed yet:</p><ul>{rows}</ul>"
+            + (f"<p>Install them with <a href='https://brew.sh'>Homebrew</a>:</p><pre>{brew}</pre>"
+               if brew else "")
+            + ("<p>For DVDs and Blu-rays, download MakeMKV from "
+               "<a href='https://www.makemkv.com/download/'>makemkv.com</a> and drag it to "
+               "Applications.</p>" if any(t == "makemkv" for t, _, _ in missing) else "")
+            + "<p>Then reopen Verity.</p>")
+    box = QMessageBox(QMessageBox.Icon.Information, "Tools to install", text, parent=parent)
+    box.setTextFormat(Qt.TextFormat.RichText)
+    box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+    box.open()
+    _keep.append(box)                    # non-modal: keep it alive until closed
+    return box

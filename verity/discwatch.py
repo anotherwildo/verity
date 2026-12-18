@@ -6,8 +6,9 @@ of seconds.  The disc type comes from udev's ID_CDROM_MEDIA_* properties.
 """
 from __future__ import annotations
 
-import fcntl
 import os
+
+from . import platform as plat
 import shutil
 import subprocess
 
@@ -18,6 +19,10 @@ NO_INFO, NO_DISC, TRAY_OPEN, NOT_READY, DISC_OK = 0, 1, 2, 3, 4
 
 def drive_status(device: str) -> int | None:
     """One of NO_DISC / TRAY_OPEN / NOT_READY / DISC_OK, or None if it can't be asked."""
+    if plat.IS_MAC:
+        has = plat.mac_has_media(device)
+        return None if has is None else (DISC_OK if has else NO_DISC)
+    import fcntl
     try:
         fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
@@ -60,6 +65,8 @@ def classify(props: dict) -> str | None:
 
 def has_media(device: str) -> bool | None:
     """udev's view of whether the drive holds a disc (None if udev can't say)."""
+    if plat.IS_MAC:
+        return plat.mac_has_media(device)
     props = udev_properties(device)
     if not props:
         return None
@@ -67,6 +74,8 @@ def has_media(device: str) -> bool | None:
 
 
 def media_kind(device: str) -> str | None:
+    if plat.IS_MAC:
+        return plat.mac_media_kind(device)
     return classify(udev_properties(device))
 
 

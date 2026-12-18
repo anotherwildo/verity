@@ -16,6 +16,9 @@ MOVED_DB_URLS = {
 
 
 def default_user_dir(kind: str, fallback: str) -> str:
+    import sys
+    if sys.platform == "darwin":
+        return os.path.expanduser({"VIDEOS": "~/Movies"}.get(kind, fallback))
     try:
         import subprocess
         out = subprocess.run(["xdg-user-dir", kind], capture_output=True, text=True,

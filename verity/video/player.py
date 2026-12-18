@@ -49,6 +49,13 @@ def _desktop_dirs() -> list[str]:
 
 def default_video_app(query=None) -> tuple[str, list[str]] | None:
     """(name, Exec argv with field codes) of the desktop's default app for MKV video."""
+    from .. import platform as plat
+    if plat.IS_MAC and query is None:
+        # macOS: the players that can open a stream (QuickTime can't play MKV)
+        for name, app in (("IINA", "/Applications/IINA.app"), ("VLC", "/Applications/VLC.app")):
+            if os.path.isdir(app):
+                return name, ["open", "-a", app, "%U"]
+        return None
     if query is None:
         def query(mime):
             if not shutil.which("xdg-mime"):
@@ -278,8 +285,10 @@ def resolve_player(choice: str = "system", default_app=default_video_app) -> tup
         exe = shutil.which(k)
         if exe:
             return (k if k != "vlc" else "app"), PLAYER_NAMES[k], [exe, "%U"]
-    raise PlayError("No video player found. Install one (for example: sudo dnf install mpv), "
-                    "or set a default video player in System Settings → Default Applications.")
+    from ..platform import IS_MAC, install_hint
+    raise PlayError(f"No video player found. Install one ({install_hint('mpv')})"
+                    + ("." if IS_MAC else ", or set a default video player in System Settings → "
+                       "Default Applications."))
 
 
 class Preview:

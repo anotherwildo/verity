@@ -68,10 +68,12 @@ class ParanoiaReader:
     """Runs cdparanoia (or libcdio's cd-paranoia) for a single track."""
 
     def __init__(self, device: str, offset: int, cfg: Config):
+        from .platform import install_hint
+        from .toc import cd_device
         self.binary = paranoia_binary()
         if not self.binary:
-            raise RipError("cdparanoia not found. Install it with: sudo dnf install cdparanoia")
-        self.device, self.offset, self.cfg = device, offset, cfg
+            raise RipError(f"cdparanoia not found. Install it with: {install_hint('cdparanoia')}")
+        self.device, self.offset, self.cfg = cd_device(device), offset, cfg
         self._proc: subprocess.Popen | None = None
 
     def describe(self) -> str:

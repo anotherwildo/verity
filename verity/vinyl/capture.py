@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -103,7 +104,37 @@ def parse_sources(dump: list) -> list[Source]:
     return sorted(out, key=lambda s: (not s.usb, s.description.lower()))
 
 
+def parse_avfoundation(text: str) -> list[Source]:
+    """Audio inputs from `ffmpeg -f avfoundation -list_devices true -i ""` (macOS)."""
+    out, audio = [], False
+    for line in text.splitlines():
+        if "AVFoundation audio devices" in line:
+            audio = True
+            continue
+        if "AVFoundation video devices" in line:
+            audio = False
+            continue
+        m = re.search(r"\]\s*\[(\d+)\]\s*(.+)$", line)
+        if audio and m:
+            name = m.group(2).strip()
+            usb = any(w in name.lower() for w in ("usb", "turntable", "lp", "codec"))
+            out.append(Source(f"avf:{m.group(1)}", name, [], 0, usb))
+    return sorted(out, key=lambda s: (not s.usb, s.description.lower()))
+
+
 def list_sources(run=subprocess.run) -> list[Source]:
+    from .. import platform as plat
+    if plat.IS_MAC:
+        ff = plat.which("ffmpeg")
+        if not ff:
+            raise CaptureError("FFmpeg isn't installed (brew install ffmpeg); Verity records "
+                               "through it on a Mac.")
+        try:
+            p = run([ff, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                    capture_output=True, text=True, timeout=15)
+            return parse_avfoundation(p.stderr + p.stdout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CaptureError(f"Couldn't list audio inputs: {exc}")
     if not shutil.which("pw-dump"):
         raise CaptureError("PipeWire's pw-dump isn't installed (sudo dnf install pipewire-utils).")
     try:
@@ -131,8 +162,16 @@ class Recorder:
     def __init__(self, source: str, rate: int = 96000, channels: int = 2,
                  command: list[str] | None = None):
         self.source, self.rate, self.channels = source, rate, channels
-        self.command = command or ["pw-record", "--target", source, "--rate", str(rate),
-                                   "--channels", str(channels), "--format", "s32", "-"]
+        if command:
+            self.command = command
+        elif source.startswith("avf:"):        # macOS: Core Audio through FFmpeg
+            from ..platform import which
+            self.command = [which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error",
+                            "-f", "avfoundation", "-i", f":{source[4:]}", "-ac", str(channels),
+                            "-ar", str(rate), "-f", "s32le", "-acodec", "pcm_s32le", "-"]
+        else:
+            self.command = ["pw-record", "--target", source, "--rate", str(rate),
+                            "--channels", str(channels), "--format", "s32", "-"]
         self.levels = Levels()
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
