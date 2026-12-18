@@ -34,11 +34,17 @@ first = not os.path.exists(CONFIG_FILE)
 cfg = Config.load()
 if first:
     cfg.output_dir, cfg.video_output_dir = "/music", "/videos"
+# separate film and series libraries, when those folders are mapped
+if os.path.isdir("/movies") and not cfg.video_movies_dir:
+    cfg.video_movies_dir = "/movies"
+if os.path.isdir("/shows") and not cfg.video_shows_dir:
+    cfg.video_shows_dir = "/shows"
     cfg.server_host = "0.0.0.0"
     cfg.eject_when_done = True
 for env, key, conv in (("VERITY_TOKEN", "server_token", str), ("VERITY_AUTO_CD", "server_auto_cd", str),
                        ("VERITY_AUTO_VIDEO", "server_auto_video", str),
                        ("VERITY_MUSIC_DIR", "output_dir", str), ("VERITY_VIDEO_DIR", "video_output_dir", str),
+                       ("VERITY_MOVIES_DIR", "video_movies_dir", str), ("VERITY_SHOWS_DIR", "video_shows_dir", str),
                        ("VERITY_DB_URL", "veritydb_url", str), ("VERITY_DISCOGS_TOKEN", "discogs_token", str),
                        ("TMDB_API_KEY", "tmdb_api_key", str),
                        ("VERITY_DISK_WRITES", "server_disk_writes", str),

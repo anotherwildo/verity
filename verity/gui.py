@@ -180,6 +180,14 @@ class OptionsDialog(QDialog):
                            "8 is the smallest.")
         flac_hint.setWordWrap(True); flac_hint.setStyleSheet("color: gray;")
         f.addRow(flac_hint)
+        self.movies_dir = self._folder_row(f, "Movies go to", cfg.video_movies_dir)
+        self.shows_dir = self._folder_row(f, "TV shows go to", cfg.video_shows_dir)
+        lib_hint = QLabel("For Jellyfin and Plex, which keep films and series in separate "
+                          "libraries. Empty: the folder on the DVD / Blu-ray tab. A show that "
+                          "already has a folder there (also one tagged like {tvdb-123}) gets "
+                          "its new episodes added to it.")
+        lib_hint.setWordWrap(True); lib_hint.setStyleSheet("color: gray;")
+        f.addRow(lib_hint)
         lay.addWidget(g)
 
         g = QGroupBox("Automation")
@@ -261,9 +269,26 @@ class OptionsDialog(QDialog):
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
+    def _folder_row(self, form, label, value):
+        row = QHBoxLayout()
+        edit = QLineEdit(value)
+        edit.setPlaceholderText("(the DVD / Blu-ray tab's folder)")
+        b = QPushButton("Browse…")
+
+        def pick():
+            d = QFileDialog.getExistingDirectory(self, label, edit.text() or os.path.expanduser("~"))
+            if d:
+                edit.setText(d)
+        b.clicked.connect(pick)
+        row.addWidget(edit, 1); row.addWidget(b)
+        form.addRow(label, row)
+        return edit
+
     def apply(self):
         c = self.cfg
         c.discogs_token = self.discogs_token.text().strip()
+        c.video_movies_dir = self.movies_dir.text().strip()
+        c.video_shows_dir = self.shows_dir.text().strip()
         c.test_and_copy = self.test_copy.isChecked()
         c.max_attempts = self.attempts.value()
         c.skip_copy_if_accurate = self.skip_copy.isChecked()

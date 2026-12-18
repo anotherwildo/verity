@@ -29,8 +29,10 @@ services:
       - ./config:/config               # settings, queue, MakeMKV key/cache
       - /run/udev:/run/udev:ro         # lets Verity see what kind of disc is in a drive
       # Where rips go: any folder on this computer, an external drive, or a network share.
-      - /srv/media/Music:/music        # audio CDs (FLAC)
-      - /srv/media/Videos:/videos      # DVD / Blu-ray (MKV, Jellyfin layout)
+      - /srv/media/Music:/music        # audio CDs (FLAC): Artist/Year - Album/
+      - /srv/media/Movies:/movies      # films from DVD / Blu-ray: Title (Year)/
+      - /srv/media/Shows:/shows        # TV series: Show (Year)/Season 01/
+      # (or a single  - /srv/media/Videos:/videos  for both)
       # Network shares defined below can be used instead, e.g.:
       # - nas-music:/music
       # - nas-videos:/videos

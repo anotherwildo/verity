@@ -299,7 +299,8 @@ def cmd_video_rip(args, cfg):
                   + (f"  ({r.message})" if r.problems else "") + " " * 10)
 
     drive = "" if args.path else _drive(cfg, args.device).label
-    res = VideoRipper(cfg, disc, backend, titles, ident, cfg.video_output_dir,
+    from .video.naming import library_dir
+    res = VideoRipper(cfg, disc, backend, titles, ident, library_dir(cfg, ident),
                       drive, on_event=on_event).run()
     print(f"\nFinished: {res.base_dir}")
     if res.log_path:

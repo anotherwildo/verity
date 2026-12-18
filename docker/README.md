@@ -28,8 +28,10 @@ Edit the `volumes:` in `compose.yaml`:
   login, and use `- nas-videos:/videos`. SMB needs `cifs-utils` on the host
   (`sudo pacman -S cifs-utils` / `sudo dnf install cifs-utils`); NFS needs `nfs-utils`.
 
-`/music` gets audio CDs, `/videos` gets DVDs and Blu-rays in Jellyfin's layout. Pointing
-`/videos` at the folder Jellyfin watches makes new discs show up in Jellyfin by themselves.
+`/music` gets audio CDs, `/movies` films and `/shows` TV series, in Jellyfin's layout
+(or map one `/videos` for both). Point them at the folders Jellyfin's libraries use and new
+discs show up in Jellyfin by themselves; a series that already has a folder there (also one
+tagged like `Doctor Who (1963) {tvdb-761481}`) gets the new episodes added to it.
 
 Set `PUID` and `PGID` to your user's `id -u` and `id -g` so the files are yours (and so
 Jellyfin can read them).
