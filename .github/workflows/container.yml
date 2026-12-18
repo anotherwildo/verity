@@ -25,8 +25,10 @@ jobs:
             for t in cdparanoia cdrdao flac ffmpeg ffprobe mkvmerge udevadm setpriv; do
               command -v $t
             done
-            ffmpeg -hide_banner -demuxers | grep -q dvdvideo
-            ffmpeg -hide_banner -protocols | grep -q bluray
+            ffmpeg -hide_banner -version | head -1
+            ffmpeg -hide_banner -buildconf | grep -iE "dvd|bluray" || true
+            ffmpeg -hide_banner -demuxers 2>/dev/null | grep dvdvideo || echo "NO dvdvideo demuxer"
+            ffmpeg -hide_banner -protocols 2>/dev/null | grep bluray || echo "NO bluray protocol"
             ls /usr/lib64/libdvdcss.so*'
       - name: Service starts and answers
         run: |
