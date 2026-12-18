@@ -25,12 +25,18 @@ RUN dnf -y install \
 FROM base AS makemkv
 ARG MAKEMKV=1
 ARG MAKEMKV_VERSION=1.18.4
+COPY docker/makemkv/ /src-dl/
 RUN mkdir -p /stage && if [ "$MAKEMKV" = 1 ]; then \
       dnf -y install gcc-c++ make openssl-devel expat-devel zlib-devel ffmpeg-devel \
           which file tar gzip \
-      && mkdir /src && cd /src \
-      && curl -fsSL "https://www.makemkv.com/download/makemkv-oss-${MAKEMKV_VERSION}.tar.gz" | tar xz \
-      && curl -fsSL "https://www.makemkv.com/download/makemkv-bin-${MAKEMKV_VERSION}.tar.gz" | tar xz \
+      && mkdir -p /src && cd /src \
+      && for part in oss bin; do \
+           f="makemkv-$part-${MAKEMKV_VERSION}.tar.gz"; \
+           if [ -f "/src-dl/$f" ]; then cp "/src-dl/$f" .; \
+           else curl -fSL --retry 4 --retry-delay 5 -A "Mozilla/5.0 (X11; Linux x86_64)" \
+                     -o "$f" "https://www.makemkv.com/download/$f"; fi; \
+           file "$f"; tar xzf "$f" || { echo "Couldn't unpack $f: put it in docker/makemkv/"; exit 1; }; \
+         done \
       && cd /src/makemkv-oss-* && ./configure --disable-gui --prefix=/usr \
       && make -j"$(nproc)" && make install DESTDIR=/stage \
       && cd /src/makemkv-bin-* && mkdir -p tmp && echo accepted > tmp/eula_accepted \

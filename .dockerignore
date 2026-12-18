@@ -1,5 +1,6 @@
 .git
 .github
+docker/makemkv/*.tar.gz.part
 **/__pycache__
 *.pyc
 tests
