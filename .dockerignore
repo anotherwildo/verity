@@ -1,0 +1,11 @@
+.git
+.github
+docker/makemkv/*.tar.gz.part
+**/__pycache__
+*.pyc
+tests
+build
+dist
+*.egg-info
+config
+server/verity-db/node_modules

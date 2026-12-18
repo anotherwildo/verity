@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import subprocess
 import threading
 import time
@@ -190,7 +191,9 @@ class VideoRipper:
         if getattr(self.backend, "blocked", ""):
             raise RuntimeError(self.backend.blocked)
         res = VideoRipResult(base_dir=os.path.join(self.out_dir, show_folder(self.ident)))
-        work = os.path.join(self.out_dir, f".verity-tmp-{os.getpid()}")
+        # its own temporary folder, even when several rips run in one process (verity serve)
+        os.makedirs(self.out_dir, exist_ok=True)
+        work = tempfile.mkdtemp(prefix=".verity-tmp-", dir=self.out_dir)
         started = datetime.now()
         self.cover_path = ""
         if not self.ident.cover and self.cfg.video_box_art and self.ident.source != "manual":

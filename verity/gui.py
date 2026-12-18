@@ -325,6 +325,9 @@ class MainWindow(QMainWindow):
         from .vinyl_gui import VinylTab
         self.vinyl_tab = VinylTab(self.cfg, self)
         self.tabs.addTab(self.vinyl_tab, QIcon.fromTheme("media-optical-audio"), "Vinyl && Tape")
+        from .queue_gui import QueueTab
+        self.queue_tab = QueueTab(self.cfg, self)
+        self.tabs.addTab(self.queue_tab, QIcon.fromTheme("view-list-details"), "Queue")
         from .tracks_gui import TracksTab
         self.tracks_tab = TracksTab(self.cfg, self)
         self.tabs.addTab(self.tracks_tab, QIcon.fromTheme("document-edit"), "Tracks")
@@ -1286,6 +1289,7 @@ class MainWindow(QMainWindow):
         self.stop_gap_detection()
         self.video_tab.shutdown()
         self.vinyl_tab.shutdown()
+        self.queue_tab.shutdown()
         self.close_image()
         if self.ripper:
             self.ripper.cancel()

@@ -1,0 +1,12 @@
+[Unit]
+Description=Verity rip queue (verity serve)
+Documentation=https://github.com/anotherwildo/verity
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/verity serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

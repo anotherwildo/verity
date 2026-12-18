@@ -231,6 +231,69 @@ Verity ripped, the disc's `.sha256` file is updated and the change is noted in i
 Files that aren't MKV are copied the same way with FFmpeg and keep their own format, or
 become MKV with **Convert other formats to MKV**.
 
+## Rip queue and several drives (`verity serve`)
+
+Verity can run in the background as a service: every drive gets its own worker, so two
+or three drives rip at the same time, and discs queue up per drive. Insert a disc and it
+is queued by itself; a recognised disc is ripped, tagged, verified and ejected with your
+usual settings, and one that isn't recognised waits in **Needs review** instead of being
+ripped with the wrong names.
+
+```bash
+verity serve                       # or: systemctl --user enable --now verity
+```
+
+It prints an address like `http://localhost:8642/#token=…`. Open it for the queue page:
+drives, what each is doing, progress, the log of every job, and buttons to rip, cancel,
+retry or **Rip anyway** (with guessed names). From a terminal:
+
+```bash
+verity queue                       # drives and jobs
+verity queue add cd /dev/sr1       # queue a rip by hand
+verity queue add video --path ~/Backups/MOVIE.iso
+verity queue follow 12             # watch a job
+verity queue retry 12 --allow-unknown
+verity queue log 12
+```
+
+What gets queued when a disc goes in is set in `~/.config/verity/config.json`:
+`server_auto_cd` and `server_auto_video` are `matched` (the default: recognised discs are
+ripped, others wait for review), `always`, or `off`. Jobs use the same settings as the
+window (output folders, formats, offsets), so set those up there first, including each
+drive's read offset. The queue is kept in `queue.db`, so jobs interrupted by a restart
+start again.
+
+**Several drives, one destination disk.** Rips don't fight over the disk they're saved to.
+Each rip goes to a staging folder first (`staging/` next to Verity's settings, normally on
+the system SSD), so the drives rip side by side; when a rip is finished and verified, it's
+moved into your library, one at a time per destination disk, while the drive already starts
+on the next disc. Your library (and Jellyfin) never sees half-written files. If the staging
+folder doesn't have room for a disc, or is on the destination disk itself, rips to that
+disk take turns instead. `server_disk_writes` changes this: `staged` (default), `serial`
+(always take turns) or `parallel` (no limit); `server_staging_dir` moves the staging folder.
+
+The app's **Queue** tab connects to the service, on this computer or another one (the
+container on your server, say): it shows the drives and the queue with live progress, starts,
+cancels and retries rips, shows logs, and **Name it…** names a disc the service is holding
+for review (the title list with episodes and extras for DVDs and Blu-rays; search by artist
+and album or a Discogs link for CDs). The service then rips it with those names. Leave the
+address empty for this computer; for another one, enter `http://<computer>:8642` and its
+token.
+
+The service listens on this computer only. To reach it from your phone or another
+computer, set `server_host` to `0.0.0.0` (keep the token private; every API call needs
+it). Don't rip in the window and the service on the same drive at the same time.
+
+The JSON API (`/api/status`, `/api/jobs`, `/api/jobs/<id>/events`, …) is described at the
+top of `verity/server/api.py`.
+
+### In Docker
+
+`compose.yaml` runs the service in a container with everything included (FFmpeg with
+DVD/Blu-ray support, libdvdcss, mkvtoolnix, and MakeMKV built from source on your
+machine). Rips can go to any folder, external drive or network share (NFS or SMB). See
+[docker/README.md](docker/README.md).
+
 ## Vinyl and tape
 
 The **Vinyl & Tape** tab records records (and cassettes, reel-to-reel and DAT) side by

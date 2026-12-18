@@ -479,6 +479,78 @@ def cmd_vinyl_split(args, cfg) -> int:
     return 0 if res.ok else 1
 
 
+# ============================================================ background service
+def cmd_serve(args, cfg) -> int:
+    from .config import CONFIG_DIR
+    from .server.api import serve
+    db = args.db or os.path.join(CONFIG_DIR, "queue.db")
+    os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
+    return serve(cfg, db, args.host, args.port, not args.no_watch)
+
+
+def _job_line(j: dict) -> str:
+    prog = f" {j['progress'] * 100:3.0f}% {j['phase']}" if j["state"] == "running" else ""
+    note = j.get("error") or (j.get("result") or {}).get("summary") or ""
+    where = j["drive"] or (j["params"] or {}).get("path", "")
+    return (f"{j['id']:>4}  {j['state']:<12} {j['kind']:<5} {where:<10} "
+            f"{j['title'] or '-'}{prog}" + (f"\n      {note}" if note else ""))
+
+
+def cmd_queue(args, cfg) -> int:
+    import time
+    from .server.client import Client
+    c = Client.from_config(cfg, args.server or "", args.token or "")
+    cmd = args.qcmd or "list"
+    if cmd == "list":
+        st = c.status()
+        for d in st["drives"]:
+            busy = f"job {d['job']}" if d.get("job") else ("job %s waiting" % d["queued"] if d.get("queued") else "idle")
+            print(f"{d['device']:<10} {d['label']:<32} {d.get('disc') or 'empty':<8} {busy}")
+        jobs = c.jobs()
+        print("\n".join(_job_line(j) for j in jobs) if jobs else "No jobs.")
+        return 0
+    if cmd == "add":
+        drive = args.drive
+        if not drive and not args.path:
+            drives = c.status()["drives"]
+            if not drives:
+                print("No drives.", file=sys.stderr)
+                return 1
+            drive = drives[0]["device"]
+        params = {"require_match": not args.allow_unknown}
+        for k in ("path", "release", "name"):
+            if getattr(args, k, None) is not None:
+                params[k] = getattr(args, k)
+        j = c.add(args.kind, drive, params)
+        print(f"Queued job {j['id']}")
+        return 0
+    if cmd == "cancel":
+        print(c.cancel(args.id))
+        return 0
+    if cmd == "retry":
+        j = c.retry(args.id, {"require_match": False} if args.allow_unknown else None)
+        print(f"Job {j['id']} queued again")
+        return 0
+    if cmd == "remove":
+        c.remove(args.id)
+        return 0
+    if cmd == "log":
+        print(c.log(args.id))
+        return 0
+    if cmd == "follow":
+        after = 0
+        while True:
+            for ev in c.events(args.id, after):
+                after = ev["id"]
+                print(time.strftime("%H:%M:%S", time.localtime(ev["ts"])), ev["text"])
+            j = c.job(args.id)
+            if j["state"] not in ("queued", "running"):
+                print(_job_line(j))
+                return 0 if j["state"] == "done" else 1
+            time.sleep(1)
+    return 2
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="verity", description="Secure CD, DVD and Blu-ray ripper")
     p.add_argument("--version", action="version", version=f"Verity {__version__}")
@@ -576,6 +648,35 @@ def main(argv=None) -> int:
     s.add_argument("--format", choices=["flac", "wav", "both"])
     s.add_argument("--declick", action="store_true", help="remove clicks with FFmpeg's adeclick")
     s.add_argument("--out", help="output folder (default: your music folder)")
+    s = sub.add_parser("serve", help="run Verity in the background: a rip queue for every drive, "
+                                     "a web page and API")
+    s.add_argument("--host", help="address to listen on (default 127.0.0.1; 0.0.0.0 for the network)")
+    s.add_argument("--port", type=int, help="port (default 8642)")
+    s.add_argument("--no-watch", action="store_true", help="don't queue discs when they're inserted")
+    s.add_argument("--db", help="queue database (default ~/.config/verity/queue.db)")
+    q = sub.add_parser("queue", help="see and control the background service's rip queue")
+    q.add_argument("--server", help="service address, e.g. http://chunk:8642 (default: this computer)")
+    q.add_argument("--token", help="the service's token (default: from this computer's config)")
+    qs = q.add_subparsers(dest="qcmd")
+    qs.add_parser("list", help="drives and jobs (the default)")
+    s = qs.add_parser("add", help="queue a rip")
+    s.add_argument("kind", choices=["cd", "video"])
+    s.add_argument("drive", nargs="?", default="", help="e.g. /dev/sr1 (default: first drive)")
+    s.add_argument("--path", help="video: a disc image (.iso) or folder instead of a drive")
+    s.add_argument("--allow-unknown", action="store_true",
+                   help="rip even if the disc isn't recognised (default: wait for review)")
+    s.add_argument("--release", type=int, help="which match to use (0 = first)")
+    s.add_argument("--name", help="video: the title, for discs TheDiscDB doesn't know")
+    for name in ("cancel", "retry", "log", "remove"):
+        s = qs.add_parser(name, help={"cancel": "stop a queued or running job",
+                                      "retry": "run a finished job again",
+                                      "log": "show a job's rip log", "remove": "forget a finished job"}[name])
+        s.add_argument("id", type=int)
+        if name == "retry":
+            s.add_argument("--allow-unknown", action="store_true",
+                           help="rip a disc that was waiting for review with guessed names")
+    s = qs.add_parser("follow", help="show a job's progress as it happens")
+    s.add_argument("id", type=int)
     args = p.parse_args(argv)
     cfg = Config.load()
 
@@ -585,6 +686,10 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "split":
             return cmd_split(args, cfg)
+        if args.cmd == "serve":
+            return cmd_serve(args, cfg)
+        if args.cmd == "queue":
+            return cmd_queue(args, cfg)
         if args.cmd == "vinyl":
             return {"inputs": cmd_vinyl_inputs, "record": cmd_vinyl_record,
                     "check": cmd_vinyl_check, "split": cmd_vinyl_split}[args.vncmd](args, cfg)
