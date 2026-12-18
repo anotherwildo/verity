@@ -263,6 +263,15 @@ window (output folders, formats, offsets), so set those up there first, includin
 drive's read offset. The queue is kept in `queue.db`, so jobs interrupted by a restart
 start again.
 
+**Several drives, one destination disk.** Rips don't fight over the disk they're saved to.
+Each rip goes to a staging folder first (`staging/` next to Verity's settings, normally on
+the system SSD), so the drives rip side by side; when a rip is finished and verified, it's
+moved into your library, one at a time per destination disk, while the drive already starts
+on the next disc. Your library (and Jellyfin) never sees half-written files. If the staging
+folder doesn't have room for a disc, or is on the destination disk itself, rips to that
+disk take turns instead. `server_disk_writes` changes this: `staged` (default), `serial`
+(always take turns) or `parallel` (no limit); `server_staging_dir` moves the staging folder.
+
 The app's **Queue** tab connects to the service, on this computer or another one (the
 container on your server, say): it shows the drives and the queue with live progress, starts,
 cancels and retries rips, shows logs, and **Name it…** names a disc the service is holding

@@ -79,6 +79,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 - Web page and JSON API (token protected); verity queue list/add/follow/cancel/retry/log
 - systemd user service: systemctl --user enable --now verity
 - Dockerfile and compose.yaml: the service in a container, rips to folders or NFS/SMB shares
+- Rips stage on the settings disk and move into the library one at a time per destination
+  disk, so drives don't slow each other down; the drive starts the next disc meanwhile
 - Queue tab in the app: control the service here or remotely, and name discs held for review
 
 * Fri Dec 18 2026 anotherwildo - 1.7.0-1

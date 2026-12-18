@@ -142,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
                 dev = str(self._body().get("drive", ""))
                 if dev not in svc.drives:
                     return self._send(404, {"error": f"no drive {dev}"})
-                if svc.store.active_for(dev) and svc.store.active_for(dev).state == "running":
+                if svc._ripping(dev):
                     return self._send(409, {"error": "the drive is ripping"})
                 eject(dev)
                 return self._send(200, {"ejected": dev})

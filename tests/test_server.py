@@ -365,3 +365,87 @@ def test_queue_tab_names_a_cd_for_the_service(svc, monkeypatch, tmp_path):
         assert "accurate" in q.tree.topLevelItem(0).text(5)
     finally:
         w.close(); api.shutdown()
+
+
+# ---------------------------------------------------------------- one disk, several rips
+def test_publish_merges_and_rewrites(tmp_path, monkeypatch):
+    from verity.server import staging as sg
+    stage, final = tmp_path / "stage", tmp_path / "lib"
+    (stage / "Band" / "1999 - LP").mkdir(parents=True)
+    (final / "Band" / "1999 - LP").mkdir(parents=True)
+    (final / "Band" / "1999 - LP" / "01 - One.flac").write_bytes(b"old")
+    (stage / "Band" / "1999 - LP" / "01 - One.flac").write_bytes(b"new" * 1000)
+    (stage / "Band" / "1999 - LP" / "LP.log").write_text(f"Output {stage}/Band/1999 - LP\n")
+    # pretend they're different disks, so files are copied
+    monkeypatch.setattr(sg, "device_of", lambda p: 1 if str(p).startswith(str(stage)) else 2)
+    prog = []
+    moved = sg.publish(str(stage), str(final), prog.append)
+    new = final / "Band" / "1999 - LP" / "01 - One (2).flac"
+    assert new.read_bytes() == b"new" * 1000 and (final / "Band" / "1999 - LP" / "01 - One.flac").read_bytes() == b"old"
+    assert str(final) in (final / "Band" / "1999 - LP" / "LP.log").read_text()
+    assert not stage.exists() and prog[-1] == 1.0
+    r = sg.rebase({"folder": f"{stage}/Band/1999 - LP", "files": [str(stage / "Band" / "1999 - LP" / "01 - One.flac")]},
+                  str(stage), str(final), moved)
+    assert r["folder"] == f"{final}/Band/1999 - LP" and r["files"] == [str(new)]
+
+
+def _disk_pipeline(log, rip_secs=0.3, move_secs=0.3):
+    from verity.server import staging as sg
+
+    def run(cfg, job, ctx):
+        def rip():
+            log.append(("rip", job.id, time.monotonic()))
+            os.makedirs(cfg.output_dir, exist_ok=True)
+            with open(os.path.join(cfg.output_dir, f"{job.id}.flac"), "wb") as fh:
+                fh.write(b"x" * 1000)
+            time.sleep(rip_secs)
+            log.append(("ripped", job.id, time.monotonic()))
+            return {"ok": True, "folder": cfg.output_dir}
+        return pl._with_disk(cfg, ctx, job, "output_dir", 1000, rip)
+    real = sg.publish
+
+    def slow_publish(stage, final, progress=lambda f: None, cancel=None):
+        log.append(("move", int(stage.rsplit("-", 1)[1]), time.monotonic()))
+        time.sleep(move_secs)
+        r = real(stage, final, progress, cancel)
+        log.append(("moved", int(stage.rsplit("-", 1)[1]), time.monotonic()))
+        return r
+    return run, slow_publish
+
+
+def _spans(log, start, end):
+    s = {j: t for k, j, t in log if k == start}
+    return {j: (s[j], t) for k, j, t in log if k == end}
+
+
+def test_staged_rips_run_together_and_move_one_at_a_time(svc, tmp_path, monkeypatch):
+    from verity.server import staging as sg
+    log = []
+    run, slow_publish = _disk_pipeline(log)
+    monkeypatch.setattr(sg, "publish", slow_publish)
+    lib, stage_root = tmp_path / "lib", tmp_path / "staging"
+    monkeypatch.setattr(sg, "device_of", lambda p: 1 if str(p).startswith(str(stage_root)) else 2)
+    cfg = Config(output_dir=str(lib), server_staging_dir=str(stage_root))
+    s = svc({"cd": run}, cfg=cfg)
+    a, b, c = s.add("cd", "/dev/sr0"), s.add("cd", "/dev/sr1"), s.add("cd", "/dev/sr0")
+    wait(lambda: all(s.store.get(j.id).state == "done" for j in (a, b, c)), 20)
+    rips, moves = _spans(log, "rip", "ripped"), _spans(log, "move", "moved")
+    assert rips[a.id][0] < rips[b.id][1] and rips[b.id][0] < rips[a.id][1]        # ripped side by side
+    spans = sorted(moves.values())
+    assert all(x[1] <= y[0] + 0.01 for x, y in zip(spans, spans[1:]))          # moved one at a time
+    assert rips[c.id][0] < moves[a.id][1]                  # the drive was free while job a moved
+    assert sorted(os.listdir(lib)) == [f"{a.id}.flac", f"{b.id}.flac", f"{c.id}.flac"]
+    assert s.store.get(a.id).result["folder"] == str(lib)
+    assert any("Moving into" in e["text"] for e in s.store.events(a.id))
+
+
+def test_serial_mode_takes_turns(svc, tmp_path):
+    log = []
+    run, _ = _disk_pipeline(log)
+    cfg = Config(output_dir=str(tmp_path / "lib"), server_disk_writes="serial")
+    s = svc({"cd": run}, cfg=cfg)
+    a, b = s.add("cd", "/dev/sr0"), s.add("cd", "/dev/sr1")
+    wait(lambda: all(s.store.get(j.id).state == "done" for j in (a, b)), 20)
+    r = sorted(_spans(log, "rip", "ripped").values())
+    assert r[0][1] <= r[1][0] + 0.01
+    assert any("Waiting for another rip" in e["text"] for j in (a, b) for e in s.store.events(j.id))

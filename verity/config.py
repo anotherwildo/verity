@@ -62,6 +62,9 @@ class Config:
     server_token: str = ""               # generated on first start
     server_auto_cd: str = "matched"      # off | matched | always: queue CDs when inserted
     server_auto_video: str = "matched"   # same for DVD / Blu-ray
+    server_disk_writes: str = "staged"   # staged | serial | parallel (several rips, one disk)
+    server_writers_per_disk: int = 1     # rips writing to one disk at the same time
+    server_staging_dir: str = ""         # "" = staging/ next to the settings
     queue_server: str = ""               # Queue tab: service address ("" = this computer)
     queue_token: str = ""                # Queue tab: its token ("" = this computer's)
     tracks_to_mkv: bool = False          # Tracks tab: save MP4/AVI… edits as MKV

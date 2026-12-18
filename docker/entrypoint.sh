@@ -40,7 +40,9 @@ for env, key, conv in (("VERITY_TOKEN", "server_token", str), ("VERITY_AUTO_CD",
                        ("VERITY_AUTO_VIDEO", "server_auto_video", str),
                        ("VERITY_MUSIC_DIR", "output_dir", str), ("VERITY_VIDEO_DIR", "video_output_dir", str),
                        ("VERITY_DB_URL", "veritydb_url", str), ("VERITY_DISCOGS_TOKEN", "discogs_token", str),
-                       ("TMDB_API_KEY", "tmdb_api_key", str)):
+                       ("TMDB_API_KEY", "tmdb_api_key", str),
+                       ("VERITY_DISK_WRITES", "server_disk_writes", str),
+                       ("VERITY_STAGING_DIR", "server_staging_dir", str)):
     if os.environ.get(env):
         setattr(cfg, key, conv(os.environ[env]))
 cfg.server_host = "0.0.0.0"            # inside a container: reachable through the published port

@@ -31,6 +31,7 @@ class JobContext:
         self.cancel_event = threading.Event()
         self._cancellers = []
         self._last_progress = (-1.0, "")
+        self.gate = None                 # staging.DiskGate, set by the service
 
     def say(self, text: str, kind: str = "message"):
         self.store.event(self.job.id, kind, text)
@@ -63,6 +64,39 @@ class JobContext:
             raise JobError("cancelled")
 
 
+def _with_disk(cfg, ctx, job, attr: str, need_bytes: int, rip) -> dict:
+    """Run rip() so that rips writing to the same disk don't fight over it (staging.py).
+    With staging, the move into the library is returned as "_finish", which the service
+    runs after freeing the drive for the next disc."""
+    from . import staging
+    final = getattr(cfg, attr)
+    stage, why = staging.plan(cfg, final, need_bytes, job.id)
+    ctx.say(why.capitalize())
+    gate = ctx.gate
+    wait = lambda: ctx.say("Waiting for another rip to finish writing to this disk")  # noqa: E731
+    if stage:
+        setattr(cfg, attr, stage)
+        try:
+            result = rip()
+        except BaseException:
+            import shutil
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+
+        def finish():
+            with gate.hold(final, ctx.cancel_event, wait):
+                ctx.say(f"Moving into {final}")
+                moved = staging.publish(stage, final, lambda f: ctx.progress(f, "moving to library"),
+                                        ctx.cancel_event)
+            ctx.say(f"Moved {len(moved)} file(s) into {final}")
+            return staging.rebase(result, stage, final, moved)
+        return dict(result, _finish=finish)
+    if cfg.server_disk_writes == "parallel" or gate is None:
+        return rip()
+    with gate.hold(final, ctx.cancel_event, wait):
+        return rip()
+
+
 # settings a job may change for itself
 OVERRIDES = {"output_dir", "video_output_dir", "output_format", "flac_level", "test_and_copy",
              "detect_gaps", "rip_htoa", "eject_when_done", "keep_audio_langs", "keep_sub_langs",
@@ -85,8 +119,7 @@ def _drive(device: str):
 # ============================================================ audio CD
 def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
     from ..metadata import AlbumMeta, fetch_cover_anywhere, lookup_all
-    from ..ripper import Ripper
-    from ..toc import GapDetector, TOCError, eject, read_toc
+    from ..toc import GapDetector, TOCError, read_toc
     p = job.params
     drive = _drive(job.drive)
     key = f"{drive.vendor} {drive.model}".strip()
@@ -138,6 +171,16 @@ def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
         except Exception as exc:
             ctx.say(f"Cover lookup failed: {exc}", "warning")
     n = max(len(toc.audio_tracks), 1)
+    need = (toc.leadout - (toc.tracks[0].start if toc.tracks else 0)) * 2352 * 2
+
+    def rip():
+        return _rip_cd(cfg, ctx, toc, album, drive, offset, n)
+    return _with_disk(cfg, ctx, job, "output_dir", need, rip)
+
+
+def _rip_cd(cfg, ctx, toc, album, drive, offset, n) -> dict:
+    from ..ripper import Ripper
+    from ..toc import eject
 
     def on_event(kind, **kw):
         if kind == "message":
@@ -165,9 +208,8 @@ def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
 
 # ============================================================ DVD / Blu-ray
 def run_video(cfg: Config, job, ctx: JobContext) -> dict:
-    from ..toc import eject
     from ..video.disc import open_disc
-    from ..video.ripper import VideoRipper, pick_backend
+    from ..video.ripper import pick_backend
     from ..video.workflow import fetch_art, identify_disc
     p = job.params
     path = p.get("path", "")
@@ -211,6 +253,16 @@ def run_video(cfg: Config, job, ctx: JobContext) -> dict:
     chosen = [t for t in titles if (ident.plans.get(t.index) and ident.plans[t.index].kind != "skip")]
     if not chosen:
         raise review("Nothing to rip: no title was picked for this disc.", cands)
+    need = int(sum((t.size or t.duration * 4_000_000) for t in chosen) * 1.1) + 500_000_000
+
+    def rip():
+        return _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p)
+    return _with_disk(cfg, ctx, job, "video_output_dir", need, rip)
+
+
+def _rip_video(cfg, ctx, job, disc, backend, titles, ident, chosen, path, p) -> dict:
+    from ..toc import eject
+    from ..video.ripper import VideoRipper
     done = {"n": 0}
 
     def on_event(kind, **kw):

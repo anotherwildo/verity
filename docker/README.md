@@ -34,6 +34,15 @@ Edit the `volumes:` in `compose.yaml`:
 Set `PUID` and `PGID` to your user's `id -u` and `id -g` so the files are yours (and so
 Jellyfin can read them).
 
+### Staging
+
+Rips are written to `config/staging/` first and moved into `/music` or `/videos` when
+they're finished, one at a time per destination disk, so several drives don't slow each
+other down writing to the same disk (or NAS). A Blu-ray needs up to 50 GB there (100 GB for
+UHD) while it rips. To stage somewhere roomier, add a volume such as
+`- /mnt/fast-ssd/verity-staging:/staging` and set `VERITY_STAGING_DIR: /staging`. Without
+enough room, rips to the same disk simply take turns.
+
 ## 3. Start it
 
 ```bash

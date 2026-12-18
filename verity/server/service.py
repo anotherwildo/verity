@@ -32,6 +32,13 @@ class Service:
         self.drives: dict[str, dict] = {}         # device -> {"label", "disc"}
         self._watchers: dict[str, object] = {}
         self._born: dict[str, float] = {}
+        from .staging import DiskGate
+        try:
+            limit = load_cfg().server_writers_per_disk
+        except Exception:
+            limit = 1
+        self.gate = DiskGate(limit)
+        self._finishers: list[threading.Thread] = []
         self._monitor: threading.Thread | None = None
 
     # ---------------------------------------------------------------- lifecycle
@@ -51,7 +58,7 @@ class Service:
             c.cancel()
         with self.store.changed:
             self.store.changed.notify_all()
-        for t in list(self._lanes.values()) + ([self._monitor] if self._monitor else []):
+        for t in list(self._lanes.values()) + ([self._monitor] if self._monitor else []) + self._finishers:
             t.join(timeout)
 
     def refresh_drives(self):
@@ -89,12 +96,26 @@ class Service:
             self.store.set_state(job.id, "failed", f"unknown job kind {job.kind!r}")
             return
         ctx = JobContext(self.store, job)
+        ctx.gate = self.gate
         with self._lock:
             self._running[job.id] = ctx
         self.store.set_state(job.id, "running")
+        handed_off = False
         try:
             cfg = job_config(self.load_cfg(), job.params)
             result = fn(cfg, job, ctx) or {}
+            finish = result.pop("_finish", None)
+            if finish:
+                # the files still have to be moved into the library; the drive is free for
+                # the next disc meanwhile
+                self.store.update(job.id, result=result, phase="waiting to move into the library")
+                t = threading.Thread(target=self._finish, args=(job, ctx, finish), daemon=True,
+                                     name=f"verity-finish-{job.id}")
+                self._finishers.append(t)
+                handed_off = True
+                ctx.finishing = True
+                t.start()
+                return
             self.store.update(job.id, result=result, progress=1.0, phase="")
             self.store.set_state(job.id, "done")
         except NeedsReview as exc:
@@ -109,6 +130,21 @@ class Service:
             ctx.say(traceback.format_exc(), "error")
             self.store.set_state(job.id, "cancelled" if ctx.cancel_event.is_set() else "failed",
                                  "" if ctx.cancel_event.is_set() else (str(exc) or exc.__class__.__name__))
+        finally:
+            if not handed_off:
+                with self._lock:
+                    self._running.pop(job.id, None)
+
+    def _finish(self, job, ctx, finish):
+        try:
+            result = finish()
+            self.store.update(job.id, result=result, progress=1.0, phase="")
+            self.store.set_state(job.id, "done")
+        except InterruptedError:
+            self.store.set_state(job.id, "cancelled")
+        except Exception as exc:
+            ctx.say(traceback.format_exc(), "error")
+            self.store.set_state(job.id, "failed", f"moving into the library failed: {exc}")
         finally:
             with self._lock:
                 self._running.pop(job.id, None)
@@ -153,12 +189,24 @@ class Service:
 
     def status(self) -> dict:
         with self._lock:
-            running = {ctx.job.drive: ctx.job.id for ctx in self._running.values()}
+            running = {ctx.job.drive: ctx.job.id for ctx in self._running.values()
+                       if not getattr(ctx, "finishing", False)}
+            moving = sorted(ctx.job.id for ctx in self._running.values() if getattr(ctx, "finishing", False))
         drives = []
         for dev, d in sorted(self.drives.items()):
-            active = self.store.active_for(dev)
-            drives.append(dict(d, job=running.get(dev), queued=active.id if active and active.id not in running.values() else None))
-        return {"drives": drives, "running": sorted(running.values()), "watching": self.watch}
+            nxt = self.store.next_for(dev)
+            drives.append(dict(d, job=running.get(dev), queued=nxt.id if nxt else None))
+        return {"drives": drives, "running": sorted(running.values()), "moving": moving,
+                "watching": self.watch}
+
+    def _ripping(self, dev: str) -> bool:
+        with self._lock:
+            return any(c.job.drive == dev and not getattr(c, "finishing", False)
+                       for c in self._running.values())
+
+    def _drive_taken(self, dev: str) -> bool:
+        """A disc in this drive is being ripped or waits in the queue."""
+        return self._ripping(dev) or bool(self.store.next_for(dev))
 
     # ---------------------------------------------------------------- disc watching
     def _make_watcher(self, device: str):
@@ -180,7 +228,7 @@ class Service:
                     self._born[dev] = time.monotonic()
                 # a disc that was already in the drive when Verity started isn't ripped again
                 first = time.monotonic() - self._born.get(dev, 0) < self.grace
-                if self.store.active_for(dev) and self.store.active_for(dev).state == "running":
+                if self._ripping(dev):
                     continue                         # the drive is busy; don't poll it
                 try:
                     ev = w.poll()
@@ -202,6 +250,6 @@ class Service:
         if not kind:
             return
         policy = cfg.server_auto_cd if kind == "cd" else cfg.server_auto_video
-        if policy == "off" or self.store.active_for(dev):
+        if policy == "off" or self._drive_taken(dev):
             return
         self.store.add(kind, dev, {"require_match": policy == "matched"}, "auto")
