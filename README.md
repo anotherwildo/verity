@@ -263,6 +263,14 @@ window (output folders, formats, offsets), so set those up there first, includin
 drive's read offset. The queue is kept in `queue.db`, so jobs interrupted by a restart
 start again.
 
+The app's **Queue** tab connects to the service, on this computer or another one (the
+container on your server, say): it shows the drives and the queue with live progress, starts,
+cancels and retries rips, shows logs, and **Name it…** names a disc the service is holding
+for review (the title list with episodes and extras for DVDs and Blu-rays; search by artist
+and album or a Discogs link for CDs). The service then rips it with those names. Leave the
+address empty for this computer; for another one, enter `http://<computer>:8642` and its
+token.
+
 The service listens on this computer only. To reach it from your phone or another
 computer, set `server_host` to `0.0.0.0` (keep the token private; every API call needs
 it). Don't rip in the window and the service on the same drive at the same time.

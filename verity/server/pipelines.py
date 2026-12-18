@@ -97,6 +97,7 @@ def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
     ctx.say(f"Reading the disc's TOC in {drive.label}")
     toc = read_toc(drive.device)
     ctx.say(f"{len(toc.audio_tracks)} audio tracks, MusicBrainz disc ID {toc.musicbrainz_id()}")
+    ctx.set_title(f"Audio CD, {len(toc.audio_tracks)} tracks")
     ctx.check()
     if cfg.detect_gaps:
         ctx.say("Detecting pre-gaps (cdrdao, a few minutes)")
@@ -107,7 +108,15 @@ def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
         except TOCError as exc:
             ctx.say(f"Gap detection unavailable: {exc}")
         ctx.check()
-    cands, errs = lookup_all(toc, cfg.use_gnudb)
+    from .serialize import album_from_dict, toc_to_dict
+    if p.get("album"):
+        if p.get("musicbrainz_id") and p["musicbrainz_id"] != toc.musicbrainz_id():
+            raise NeedsReview("A different CD is in the drive than the one that was named.",
+                              {"type": "cd", "toc": toc_to_dict(toc)})
+        cands, errs = [album_from_dict(p["album"])], []
+        cands[0].source = cands[0].source or "manual"
+    else:
+        cands, errs = lookup_all(toc, cfg.use_gnudb)
     for e in errs:
         ctx.say(e, "warning")
     if cands:
@@ -115,9 +124,9 @@ def run_cd(cfg: Config, job, ctx: JobContext) -> dict:
         ctx.say(f"Using {album.source}: {album.summary()}" +
                 (f" (one of {len(cands)} matches)" if len(cands) > 1 else ""))
     elif p.get("require_match"):
-        raise NeedsReview("Not in MusicBrainz or GnuDB: open it in the window to search by "
-                          "name, or queue it again allowing unknown discs.",
-                          {"musicbrainz_id": toc.musicbrainz_id()})
+        raise NeedsReview("Not in MusicBrainz or GnuDB: name it in the app's Queue tab, or "
+                          "rip it anyway with track numbers as names.",
+                          {"type": "cd", "toc": toc_to_dict(toc), "drive": drive.label})
     else:
         album = AlbumMeta.blank(toc)
         ctx.say("No match found: ripping with track numbers as names")
@@ -166,20 +175,34 @@ def run_video(cfg: Config, job, ctx: JobContext) -> dict:
     backend = pick_backend(cfg, disc.kind, True)
     if getattr(backend, "blocked", ""):
         raise JobError(f"Can't rip this disc: {backend.blocked}")
+    ctx.set_title(disc.best_name or disc.label or disc.kind_name)
     ctx.say(f"{disc.kind_name}: {disc.best_name or disc.label}; scanning titles with {backend.name}")
     ctx.progress(0.0, "scanning")
     info = backend.scan(disc, cancel=ctx.cancel_event)
     titles = info.titles
     ctx.check()
-    cands, errs = identify_disc(cfg, disc, titles, p.get("name", ""), int(p.get("year") or 0))
+    from .serialize import ident_from_dict, ident_to_dict, title_to_dict
+
+    def review(message, cands=()):
+        return NeedsReview(message, {
+            "type": "video", "kind": disc.kind, "label": disc.label, "name": disc.best_name,
+            "content_hash": disc.content_hash, "titles": [title_to_dict(t) for t in titles],
+            "candidates": [ident_to_dict(c) for c in cands]})
+    if p.get("ident"):
+        if p.get("content_hash") and disc.content_hash and p["content_hash"] != disc.content_hash:
+            raise review("A different disc is in the drive than the one that was named.")
+        cands, errs = [ident_from_dict(p["ident"])], []
+        known = True
+    else:
+        cands, errs = identify_disc(cfg, disc, titles, p.get("name", ""), int(p.get("year") or 0))
+        known = False
     for e in errs:
         ctx.say(e, "warning")
     ident = cands[min(int(p.get("match", 0)), len(cands) - 1)]
-    known = ident.source not in ("manual", "")
+    known = known or ident.source not in ("manual", "")
     if not known and p.get("require_match"):
-        raise NeedsReview("TheDiscDB doesn't know this disc: name its titles in the window "
-                          "(and add it to TheDiscDB), or queue it again allowing unknown discs.",
-                          {"guess": ident.summary(), "content_hash": disc.content_hash})
+        raise review("TheDiscDB doesn't know this disc: name its titles in the app's Queue tab "
+                     "(and add it to TheDiscDB), or rip it anyway with guessed names.", cands)
     ctx.set_title(ident.summary())
     ctx.say(f"Using {ident.summary()}")
     if cfg.video_box_art:
@@ -187,7 +210,7 @@ def run_video(cfg: Config, job, ctx: JobContext) -> dict:
         ctx.say(f"Box art: {ident.cover_source or 'none found'}")
     chosen = [t for t in titles if (ident.plans.get(t.index) and ident.plans[t.index].kind != "skip")]
     if not chosen:
-        raise NeedsReview("Nothing to rip: no title was picked for this disc.")
+        raise review("Nothing to rip: no title was picked for this disc.", cands)
     done = {"n": 0}
 
     def on_event(kind, **kw):
@@ -202,8 +225,10 @@ def run_video(cfg: Config, job, ctx: JobContext) -> dict:
         elif kind == "message":
             ctx.say(kw.get("text", ""))
 
+    drops = {int(k): set(v) for k, v in (p.get("drops") or {}).items()} if p.get("drops") else None
     ripper = VideoRipper(cfg, disc, backend, titles, ident, cfg.video_output_dir,
-                         "" if path else _drive(job.drive).label, on_event=on_event)
+                         "" if path else _drive(job.drive).label, on_event=on_event,
+                         **({"drops": drops} if drops is not None else {}))
     ctx.on_cancel(ripper.cancel)
     res = ripper.run()
     if res.cancelled:

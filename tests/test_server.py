@@ -238,3 +238,130 @@ def test_video_pipeline_needs_review_then_rips(tmp_path, monkeypatch):
         assert "Pilot" in job.result["tracks"][0]["name"]
     finally:
         s.stop(); store.close()
+
+
+def test_serialize_round_trips():
+    from verity.metadata import AlbumMeta, TrackMeta
+    from verity.server import serialize as sz
+    from verity.toc import TOC, Track
+    from verity.video.disc import StreamInfo, VideoTitle
+    from verity.video.identify import Identity, TitlePlan
+    t = VideoTitle(3, 1500.5, 10, 12, "00800.mpls", "262", streams="H.264 · 2 audio",
+                   tracks=[StreamInfo(0, "audio", "eng", "TrueHD", 8)])
+    assert sz.title_from_dict(sz.title_to_dict(t)) == t
+    i = Identity("Show", 2008, True, 2, source="TheDiscDB", cover=b"x",
+                 plans={3: TitlePlan("episode", "Pilot", 2, 1, 1)})
+    back = sz.ident_from_dict(__import__("json").loads(__import__("json").dumps(sz.ident_to_dict(i))))
+    assert back.plans == i.plans and back.title == "Show" and back.cover is None
+    toc = TOC([Track(1, 0, 20000), Track(2, 20000, 15000)], 35000)
+    assert sz.toc_from_dict(sz.toc_to_dict(toc)).musicbrainz_id() == toc.musicbrainz_id()
+    a = AlbumMeta(album="A", album_artist="B", tracks=[TrackMeta("x", "y")], cover=b"z")
+    assert sz.album_from_dict(sz.album_to_dict(a)).tracks[0].title == "x"
+
+
+def test_video_review_names_from_the_app(tmp_path, monkeypatch):
+    """An unknown disc is held with its titles; names sent back are used for the rip."""
+    from test_video import FAKE_MAKEMKV, _bd, HAVE_FFMPEG
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg missing")
+    import json
+    from verity.video import makemkv as mk
+    from verity.video import ripper as vr
+    from verity.video import workflow
+    from verity.video.identify import Identity, TitlePlan
+    exe = tmp_path / "makemkvcon"; exe.write_text(FAKE_MAKEMKV); exe.chmod(0o755)
+    conf = tmp_path / "fake.json"
+    conf.write_text(json.dumps({"titles": [
+        {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3},
+        {"index": 1, "source": "00764.mpls", "segments": "274", "disc_seconds": 4, "file_seconds": 4}],
+        "argv_log": str(tmp_path / "argv.log")}))
+    monkeypatch.setenv("FAKE_MKV", str(conf))
+    monkeypatch.setattr(vr, "pick_backend", lambda cfg, kind, require=True: mk.MakeMKV(min_length=0, binary=str(exe)))
+    monkeypatch.setattr(workflow, "identify_disc", lambda *a, **k: (
+        [Identity("TESTSHOW", source="manual", plans={0: TitlePlan("extra"), 1: TitlePlan("extra")})], []))
+    disc = _bd(tmp_path)
+    store = JobStore(str(tmp_path / "q.db"))
+    cfg = Config(video_output_dir=str(tmp_path / "out"), video_box_art=False, veritydb_url="")
+    s = Service(store, lambda: cfg, drives=lambda: [], watch=False,
+                watcher_factory=lambda d: FakeWatcher(d, {}), poll=0.02)
+    s.start()
+    try:
+        j = s.add("video", "", {"path": disc.root, "require_match": True})
+        wait(lambda: store.get(j.id).state == "needs_review", 30)
+        rev = store.get(j.id).result["review"]
+        assert rev["type"] == "video" and [t["source_file"] for t in rev["titles"]] == ["00763.mpls", "00764.mpls"]
+        assert rev["candidates"][0]["title"] == "TESTSHOW" and rev["content_hash"] == disc.content_hash
+        ident = dict(rev["candidates"][0], title="Test Show", year=2008, is_series=True, season=1,
+                     plans={"0": {"kind": "episode", "name": "Pilot", "season": 1, "episode": 1},
+                            "1": {"kind": "skip"}})
+        # wrong disc: held again
+        s.retry(j.id, {"ident": ident, "require_match": False, "content_hash": "0" * 32})
+        wait(lambda: store.get(j.id).state == "needs_review" and store.get(j.id).started, 30)
+        assert "different disc" in store.get(j.id).error
+        s.retry(j.id, {"content_hash": disc.content_hash})
+        wait(lambda: store.get(j.id).state in ("done", "failed"), 60)
+        job = store.get(j.id)
+        assert job.state == "done", (job.error, store.events(j.id)[-5:])
+        files = [t["file"] for t in job.result["tracks"] if t["file"]]
+        assert len(files) == 1 and files[0].endswith("Test Show (2008)/Season 01/Test Show S01E01 - Pilot.mkv"), files
+    finally:
+        s.stop(); store.close()
+
+
+_QAPP = None
+
+
+def test_queue_tab_names_a_cd_for_the_service(svc, monkeypatch, tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from PyQt6.QtWidgets import QApplication
+    global _QAPP
+    _QAPP = QApplication.instance() or QApplication([])
+    from verity.server.serialize import toc_to_dict
+    from verity.toc import TOC, Track
+    toc = TOC([Track(1, 0, 20000), Track(2, 20000, 15000)], 35000)
+    got = {}
+
+    def run(cfg, job, ctx):
+        if not job.params.get("album"):
+            raise pl.NeedsReview("not recognised", {"type": "cd", "toc": toc_to_dict(toc)})
+        got.update(job.params)
+        return {"ok": True, "summary": "All tracks accurate"}
+    s = svc({"cd": run})
+    api = Api(s, "tok", "127.0.0.1", 0)
+    api.serve_in_background()
+    from verity import gui, queue_gui
+    w = gui.MainWindow()
+    try:
+        q = w.queue_tab
+        q.f_server.setText(f"http://127.0.0.1:{api.server_address[1]}"); q.f_token.setText("tok")
+        q.connect_server()
+        j = s.add("cd", "/dev/sr0")
+
+        def spin(cond, secs=10):
+            t = time.time()
+            while time.time() - t < secs:
+                _QAPP.processEvents()
+                if cond():
+                    return True
+                time.sleep(0.02)
+            raise AssertionError("timed out")
+        w.tabs.setCurrentWidget(q); w.show()
+        spin(lambda: s.store.get(j.id).state == "needs_review")
+        q.poll(); spin(lambda: any(x["state"] == "needs_review" for x in q.jobs))
+        assert q.drives.topLevelItemCount() == 2
+        q.tree.setCurrentItem(q.tree.topLevelItem(0))
+        assert q.b_review.isEnabled() and q.b_anyway.isEnabled()
+        dlg = queue_gui.CDReviewDialog(q.current_job()["result"]["review"], q.cfg, w, q)
+        assert dlg.tree.topLevelItemCount() == 2
+        dlg.f_artist.setText("Band"); dlg.f_album.setText("Record")
+        dlg.tree.topLevelItem(0).setText(2, "Opener")
+        album = dlg.album()
+        q._call(q.client.retry, j.id, {"album": album, "require_match": False, "musicbrainz_id": dlg.mb_id})
+        spin(lambda: s.store.get(j.id).state == "done")
+        assert got["album"]["album"] == "Record" and got["album"]["tracks"][0]["title"] == "Opener"
+        assert got["album"]["tracks"][1]["title"] == "Track 02" and got["musicbrainz_id"] == toc.musicbrainz_id()
+        q.poll(); spin(lambda: any(x["state"] == "done" for x in q.jobs))
+        assert "accurate" in q.tree.topLevelItem(0).text(5)
+    finally:
+        w.close(); api.shutdown()
