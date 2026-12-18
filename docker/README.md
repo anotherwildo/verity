@@ -63,6 +63,10 @@ docker compose exec verity verity queue follow 12
 
 ## Notes
 
+* If the build stops with "makemkv.com sent a web page instead of …", download
+  `makemkv-oss-<version>.tar.gz` and `makemkv-bin-<version>.tar.gz` from the MakeMKV
+  forum's Linux page in a browser, put them in `docker/makemkv/` and build again.
+
 * A USB drive plugged in after the container started isn't visible inside it. Add it to
   `devices:` and `docker compose up -d`. (`privileged: true` instead of `devices:` lets the
   container see every device, including new ones, but also gives it full access to the
