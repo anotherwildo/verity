@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.6.3
+%global fallback_version 1.7.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -27,6 +27,8 @@ Recommends:     /usr/bin/ffmpeg
 Recommends:     /usr/bin/ffprobe
 Recommends:     mkvtoolnix
 Recommends:     mpv
+# Vinyl & Tape: recording through PipeWire
+Recommends:     pipewire-utils
 Suggests:       libdvdcss
 Suggests:       libaacs
 
@@ -68,6 +70,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_datadir}/applications/io.github.verity.Verity.desktop
 
 %changelog
+* Fri Dec 18 2026 anotherwildo - 1.7.0-1
+- Vinyl & Tape tab: record sides from USB turntables or audio interfaces (24-bit, up to
+  192 kHz), check for clipping and dropouts, find tracks, tag from MusicBrainz/Discogs by
+  side position, save verified FLAC 24 / WAV with a log; also cassette, reel-to-reel, DAT
+- verity vinyl inputs / record / check / split
+- Tracks tab opens MP4, AVI, MOV, TS, WebM… and keeps their format or converts to MKV
+
 * Wed Dec 16 2026 anotherwildo - 1.6.3-1
 - The Verity rip database moved to https://verity-db.williammaitland.net; settings using the old address follow it automatically
 

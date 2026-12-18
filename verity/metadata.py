@@ -25,6 +25,7 @@ class TrackMeta:
     mb_recording_id: str = ""
     mb_track_id: str = ""
     mb_artist_id: str = ""
+    position: str = ""               # on records and tapes: "A1", "B3"…
 
 
 @dataclass

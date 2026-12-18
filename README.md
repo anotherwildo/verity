@@ -217,8 +217,9 @@ In the **Options** menu (also in **Options → Settings… → Automation**):
 
 ## Removing audio and subtitle tracks
 
-The **Tracks** tab opens MKV files you've already ripped (a few files, or a whole folder
-such as a season) and removes the audio and subtitle tracks you untick. Type the languages
+The **Tracks** tab opens video files you already have (MKV, MP4, M4V, MOV, AVI, TS, WebM
+and more; a few files, or a whole folder such as a season) and removes the audio and
+subtitle tracks you untick. Type the languages
 to keep (for example `eng, jpn`) and press **Tick by language** to set every file at once,
 or tick tracks by hand. Commentary tracks are dropped unless *Keep commentary* is ticked,
 and every file keeps at least one audio track.
@@ -227,6 +228,54 @@ Nothing is re-encoded: `mkvmerge` (from mkvtoolnix) copies the kept tracks, chap
 tags into a new file that replaces the original, or keeps the original as `.orig` if you
 ask. If the default track is removed, the first kept one becomes the default. For files
 Verity ripped, the disc's `.sha256` file is updated and the change is noted in its log.
+Files that aren't MKV are copied the same way with FFmpeg and keep their own format, or
+become MKV with **Convert other formats to MKV**.
+
+## Vinyl and tape
+
+The **Vinyl & Tape** tab records records (and cassettes, reel-to-reel and DAT) side by
+side, checks each recording, finds the tracks and saves them as tagged 24-bit FLAC (up to
+192 kHz) and/or WAV.
+
+1. Pick the **Input**: a USB turntable, a phono preamp into an audio interface, a tape
+   deck on line-in, or a DAT machine's digital (S/PDIF) output. Anything PipeWire sees
+   is listed, with the formats it really records (many USB turntables are 16-bit
+   44.1/48 kHz; Verity warns you if a higher rate would only be upsampling).
+2. Press **Check levels** and play the loudest part. Set the gain so the meter peaks
+   around −6 dB and CLIP stays dark.
+3. Choose **Side A**, press **Record**, lower the needle and press **Stop** after the
+   run-out groove. Then do side B (Verity moves on to it for you), and so on.
+4. Verity checks each side: clipped samples, dropouts (audio lost between the input and
+   the computer, which shows up as exact digital silence that a playing record never
+   makes, or as audio that never arrived), DC offset and level.
+5. The tracks are found in the quiet grooves between songs, relative to the record's own
+   surface noise. Drag a yellow line to move a split, double-click to add one and
+   right-click to remove one, or use **Split into N tracks**.
+6. **Search…** finds the record on MusicBrainz (and Discogs, with a token) or takes a
+   Discogs release link. The track list goes onto the right sides by position (A1, B3…),
+   and each side is split into the number of tracks the release has.
+7. **Save tracks** cuts the sides sample-exactly, optionally removes clicks (FFmpeg's
+   `adeclick`; off by default, which keeps the recording untouched), encodes with
+   `flac --verify`, and checks that the MD5 FLAC stores for the decoded audio matches
+   the recording. Tags include `MEDIA=Vinyl`, `SIDE` and `POSITION`. A log beside the
+   files lists every side's checks and every file's checksums.
+
+The side recordings stay in `Music/Verity recordings/` so you can split them again later
+(**Import…** opens a WAV or FLAC as a side).
+
+From the terminal:
+
+```bash
+verity vinyl inputs                      # list inputs
+verity vinyl record "Side A.wav"         # record (Ctrl+C to stop), then check it
+verity vinyl check "Side A.wav" "Side B.wav"
+verity vinyl split "Side A.wav" "Side B.wav" --release https://www.discogs.com/release/…
+```
+
+There's no AccurateRip for records: every play of a record is a little different, so a
+recording can't be compared with anyone else's. What Verity verifies is that the digital
+side is clean (no clipping, no lost audio) and that the files hold exactly what was
+recorded.
 
 ## FLAC compression
 

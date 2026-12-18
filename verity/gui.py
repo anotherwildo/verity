@@ -322,6 +322,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.video_tab, QIcon.fromTheme("media-optical-video",
                                                          QIcon.fromTheme("media-optical")),
                          "DVD / Blu-ray")
+        from .vinyl_gui import VinylTab
+        self.vinyl_tab = VinylTab(self.cfg, self)
+        self.tabs.addTab(self.vinyl_tab, QIcon.fromTheme("media-optical-audio"), "Vinyl && Tape")
         from .tracks_gui import TracksTab
         self.tracks_tab = TracksTab(self.cfg, self)
         self.tabs.addTab(self.tracks_tab, QIcon.fromTheme("document-edit"), "Tracks")
@@ -757,8 +760,10 @@ class MainWindow(QMainWindow):
         self.progress.setFormat("%p%"); self.progress.setValue(0)
 
     def busy_anywhere(self) -> bool:
+        vinyl = getattr(self, "vinyl_tab", None)
         return bool(self.ripper or self.video_tab.ripper or
-                    getattr(self.tracks_tab, "busy", False))
+                    getattr(self.tracks_tab, "busy", False) or
+                    (vinyl and vinyl.recorder and vinyl.recorder.recording))
 
     def poll_drive(self):
         from .discwatch import Watcher
@@ -1280,6 +1285,7 @@ class MainWindow(QMainWindow):
         self.poll_timer.stop()
         self.stop_gap_detection()
         self.video_tab.shutdown()
+        self.vinyl_tab.shutdown()
         self.close_image()
         if self.ripper:
             self.ripper.cancel()

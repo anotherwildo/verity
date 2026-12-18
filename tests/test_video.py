@@ -1321,3 +1321,42 @@ def test_rename_ripped_file(tmp_path):
     assert os.path.exists(new[:-4] + ".nfo")
     extra, _ = naming.rename_ripped(out, ident, TitlePlan("extra", "Trailer", 1), 2, new, retag=False)
     assert extra.endswith("extras/Trailer.mkv") and not os.path.exists(new)
+
+
+# ---------------------------------------------------------------- Tracks tab: MP4 / AVI
+@pytest.mark.parametrize("ext,acodec", [(".mp4", "aac"), (".avi", "mp3")])
+def test_remove_tracks_from_other_formats(tmp_path, ext, acodec):
+    if not HAVE_FFMPEG:
+        pytest.skip("ffmpeg missing")
+    from verity import mkvedit as me
+    src = str(tmp_path / f"film{ext}")
+    cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=2",
+           "-f", "lavfi", "-i", "sine=f=440:duration=2", "-f", "lavfi", "-i", "sine=f=880:duration=2",
+           "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", acodec,
+           "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fre"]
+    if ext == ".mp4":
+        cmd += ["-disposition:a:0", "0", "-disposition:a:1", "default"]
+    try:
+        subprocess.run(cmd + [src], check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip(f"this ffmpeg can't write {acodec}")
+    f = me.read_file(src)
+    assert not f.is_matroska and [t.type for t in f.tracks] == ["video", "audio", "audio"]
+    if ext == ".mp4":
+        assert [t.language for t in f.tracks[1:]] == ["eng", "fre"]
+        me.keep_languages(f, {"eng"}, set())
+    else:
+        f.tracks[2].keep = False
+    new = me.remux_other(f, backup=True)
+    assert new == src and os.path.exists(src + ".orig")
+    g = me.read_file(new)
+    assert [t.type for t in g.tracks] == ["video", "audio"]
+    if ext == ".mp4":
+        assert g.tracks[1].language == "eng" and g.tracks[1].default     # became the default
+    # convert to MKV
+    h = me.read_file(new)
+    h.tracks[1].keep = True
+    mkv = me.remux_other(h, to_mkv=True)
+    assert mkv.endswith(".mkv") and not os.path.exists(src) and os.path.exists(mkv)
+    if me.mkvmerge_binary():
+        assert me.read_file(mkv).is_matroska

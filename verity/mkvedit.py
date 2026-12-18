@@ -84,6 +84,11 @@ class MkvFile:
     path: str
     tracks: list[MkvTrack] = field(default_factory=list)
     duration: float = 0.0
+    container: str = "matroska"      # matroska, or what ffprobe calls the format (mp4, avi…)
+
+    @property
+    def is_matroska(self) -> bool:
+        return self.container == "matroska"
 
     @property
     def removable(self) -> list[MkvTrack]:
@@ -94,7 +99,20 @@ def mkvmerge_binary() -> str | None:
     return shutil.which("mkvmerge")
 
 
+# Files other than MKV are read with ffprobe and rewritten with FFmpeg (stream copy), keeping
+# their own format or converting to MKV.
+MKV_EXTS = (".mkv", ".mka", ".mk3d")
+VIDEO_EXTS = MKV_EXTS + (".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".webm",
+                         ".wmv", ".asf", ".flv", ".mpg", ".mpeg", ".vob", ".ogm", ".3gp")
+_FFMPEG_MUXER = {".mp4": "mp4", ".m4v": "mp4", ".mov": "mov", ".avi": "avi", ".ts": "mpegts",
+                 ".m2ts": "mpegts", ".mts": "mpegts", ".webm": "webm", ".wmv": "asf",
+                 ".asf": "asf", ".flv": "flv", ".mpg": "mpeg", ".mpeg": "mpeg", ".vob": "vob",
+                 ".ogm": "ogg", ".3gp": "3gp"}
+
+
 def read_file(path: str) -> MkvFile:
+    if not path.lower().endswith(MKV_EXTS):
+        return read_other(path)
     exe = mkvmerge_binary()
     if not exe:
         raise EditError("mkvmerge not found. Install mkvtoolnix (sudo dnf install mkvtoolnix).")
@@ -117,6 +135,105 @@ def read_file(path: str) -> MkvFile:
             name=p.get("track_name") or "", default=bool(p.get("default_track")),
             forced=bool(p.get("forced_track")), channels=int(p.get("audio_channels") or 0)))
     return f
+
+
+def read_other(path: str) -> MkvFile:
+    """An MP4, AVI, TS… file, read with ffprobe.  Track ids are FFmpeg's stream indexes."""
+    if not shutil.which("ffprobe"):
+        raise EditError("ffprobe not found. Install FFmpeg to edit files that aren't MKV.")
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+                       capture_output=True, text=True, timeout=120)
+    try:
+        data = json.loads(r.stdout or "{}")
+    except ValueError:
+        data = {}
+    if not data.get("streams"):
+        raise EditError(f"{os.path.basename(path)}: not a video file FFmpeg can read")
+    fmt = data.get("format") or {}
+    ext = os.path.splitext(path)[1].lower()
+    f = MkvFile(path, container=_FFMPEG_MUXER.get(ext, (fmt.get("format_name") or "?").split(",")[0]))
+    try:
+        f.duration = float(fmt.get("duration") or 0)
+    except ValueError:
+        pass
+    kinds = {"video": "video", "audio": "audio", "subtitle": "subtitles"}
+    for s in data["streams"]:
+        typ = kinds.get(s.get("codec_type", ""))
+        if not typ:
+            continue
+        if typ == "video" and (s.get("disposition") or {}).get("attached_pic"):
+            continue                                  # cover art in an MP4: kept as video
+        tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
+        disp = s.get("disposition") or {}
+        handler = tags.get("handler_name", "")
+        name = tags.get("title") or ("" if handler.lower().endswith("handler") else handler)
+        f.tracks.append(MkvTrack(
+            id=int(s["index"]), type=typ, codec=s.get("codec_name", ""),
+            language=tags.get("language") or "und", name=name,
+            default=bool(disp.get("default")), forced=bool(disp.get("forced")),
+            channels=int(s.get("channels") or 0)))
+    return f
+
+
+def remux_other(f: MkvFile, backup: bool = False, progress=lambda frac: None,
+                to_mkv: bool = False) -> str:
+    """FFmpeg stream copy without the unticked tracks; same format, or MKV.  Returns the
+    path of the new file (the original is replaced, or renamed .orig with backup)."""
+    if not shutil.which("ffmpeg"):
+        raise EditError("ffmpeg not found. Install FFmpeg to edit files that aren't MKV.")
+    if not any(not t.keep for t in f.removable) and not to_mkv:
+        raise EditError("Nothing to remove.")
+    if not any(t.keep for t in f.tracks if t.type in ("video", "audio")):
+        raise EditError("At least one video or audio track has to stay.")
+    base, ext = os.path.splitext(f.path)
+    out_ext = ".mkv" if to_mkv else ext
+    tmp = base + ".verity-edit" + out_ext
+    kept = [t for t in f.tracks if t.keep]
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-fflags", "+genpts",
+           "-i", f.path]
+    for t in kept:
+        cmd += ["-map", f"0:{t.id}"]
+    cmd += ["-map_metadata", "0", "-map_chapters", "0", "-c", "copy"]
+    # keep a default audio / subtitle track if the default one was removed
+    for typ, spec in (("audio", "a"), ("subtitles", "s")):
+        tracks = [t for t in f.tracks if t.type == typ]
+        k = [t for t in kept if t.type == typ]
+        if k and any(t.default for t in tracks) and not any(t.default for t in k):
+            cmd += [f"-disposition:{spec}:0", "default"]
+    if to_mkv:
+        cmd += ["-f", "matroska"]
+    else:
+        cmd += ["-f", f.container]
+        if f.container in ("mp4", "mov", "3gp"):
+            cmd += ["-movflags", "+faststart"]
+    cmd.append(tmp)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            errors="replace")
+    for line in proc.stdout:
+        if line.startswith("out_time_us=") and f.duration:
+            try:
+                progress(min(int(line.split("=")[1]) / 1e6 / f.duration, 0.99))
+            except ValueError:
+                pass
+    err = proc.stderr.read()
+    if proc.wait() != 0 or not os.path.exists(tmp):
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise EditError("ffmpeg failed: " + err.strip()[-400:])
+    removed = plan_text(f)
+    final = base + out_ext
+    if backup:
+        os.replace(f.path, unique_name(f.path + ".orig"))
+    elif final != f.path:
+        os.unlink(f.path)                          # converted: the MKV takes its place
+    n = 2
+    while final != f.path and os.path.exists(final):
+        final = f"{base} ({n}){out_ext}"
+        n += 1
+    os.replace(tmp, final)
+    update_records(final, sha256(final), removed + (" (converted to MKV)" if to_mkv else ""))
+    progress(1.0)
+    return final
 
 
 def keep_languages(f: MkvFile, audio: set[str], subs: set[str],
