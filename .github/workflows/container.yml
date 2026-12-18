@@ -32,15 +32,15 @@ jobs:
             ls /usr/lib64/libdvdcss.so*'
       - name: Service starts and answers
         run: |
-          docker run -d --name v -e PUID=1001 -e PGID=1001 -e VERITY_TOKEN=ci-token -p 8642:8642 verity:test
+          docker run -d --name verity-ci -e PUID=1001 -e PGID=1001 -e VERITY_TOKEN=ci-token -p 8642:8642 verity:test
           for i in $(seq 1 30); do curl -sf localhost:8642/ >/dev/null && break; sleep 1; done
           curl -sf -H 'Authorization: Bearer ci-token' localhost:8642/api/status | tee status.json
           grep -q '"version"' status.json
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8642/api/status)" = 401
-          docker exec v sh -c 'ps -o user= -p 1 || true; stat -c %u /config/verity/config.json'
-          test "$(docker exec v stat -c %u /config/verity/config.json)" = 1001
-          docker exec v verity queue --token ci-token
-          docker logs v
+          docker exec verity-ci sh -c 'ps -o user= -p 1 || true; stat -c %u /config/verity/config.json'
+          test "$(docker exec verity-ci stat -c %u /config/verity/config.json)" = 1001
+          docker exec verity-ci verity queue --token ci-token
+          docker logs verity-ci
       - name: Logs on failure
         if: failure()
-        run: docker logs v || true
+        run: docker logs verity-ci || true
