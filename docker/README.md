@@ -49,7 +49,8 @@ Open the address it prints (`http://<computer>:8642/#token=…`). The token is a
 * **MakeMKV key**: set `MAKEMKV_KEY` in `compose.yaml` (the free beta key from the
   makemkv.com forum, or your purchased key) and restart.
 * **CD drive offsets**: each drive's read offset has to be known once. Insert a popular
-  CD and run `docker compose exec verity verity offset --save`.
+  CD and run `docker compose exec --user "$(id -u):$(id -g)" verity verity offset --save`
+  (`--user` keeps the settings file yours, so the service can still update it).
 
 ## Everyday use
 
@@ -72,6 +73,8 @@ docker compose exec verity verity queue follow 12
   container see every device, including new ones, but also gives it full access to the
   host, so it's left out by default.)
 * The vinyl and tape recorder needs the desktop's audio, so it stays in the app.
+* DVDs rip through MakeMKV in the container. (The image's FFmpeg reads Blu-rays but not
+  DVD menus, so a build with `MAKEMKV=0` can't rip DVDs.)
 * Updating: `git pull && docker compose up -d --build`.
 * Build options: `MAKEMKV=0` (no MakeMKV), `MAKEMKV_VERSION=…`, `DVDCSS=0`,
   `FEDORA=…`; e.g. `docker compose build --build-arg MAKEMKV_VERSION=1.18.5`.
