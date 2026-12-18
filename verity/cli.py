@@ -361,6 +361,124 @@ def cmd_video_audio(args, cfg):
     return 0 if res.all_ok else 1
 
 
+# ============================================================ vinyl & tape
+def cmd_vinyl_inputs(args, cfg) -> int:
+    from .vinyl.capture import list_sources
+    srcs = list_sources()
+    if not srcs:
+        print("No audio inputs found. Plug in the turntable or interface.")
+        return 1
+    for s in srcs:
+        print(f"{'*' if s.name == cfg.vinyl_input else ' '} {s.name}\n    {s.label()}" + ("  [USB]" if s.usb else ""))
+    return 0
+
+
+def cmd_vinyl_record(args, cfg) -> int:
+    import math
+    import time
+    from .vinyl.analyze import analyze, mmss
+    from .vinyl.capture import Recorder, list_sources
+    name = args.input or cfg.vinyl_input
+    srcs = list_sources()
+    src = next((s for s in srcs if s.name == name), None) or (srcs[0] if srcs else None)
+    if not src:
+        print("No audio input found.", file=sys.stderr)
+        return 1
+    rate = args.rate or (cfg.vinyl_rate if not src.rates or cfg.vinyl_rate in src.rates else src.best_rate)
+    rec = Recorder(src.name, rate, min(src.channels, 2))
+    rec.record(args.output)
+    print(f"Recording {src.description} at {rate / 1000:g} kHz / 24-bit to {args.output}. "
+          "Ctrl+C to stop.")
+    start = time.monotonic()
+    try:
+        while args.seconds is None or time.monotonic() - start < args.seconds:
+            time.sleep(0.25)
+            lv = rec.read_levels()
+            bar = "#" * int(max(0, (20 * math.log10(max(max(lv.peak), 1e-6)) + 60)) / 2)
+            print(f"\r{mmss(lv.seconds)}  {bar:<30} {'CLIP ' + str(lv.clipped) if lv.clipped else ''}",
+                  end="", flush=True)
+            if rec.error:
+                break
+    except KeyboardInterrupt:
+        pass
+    path = rec.stop()
+    print()
+    if rec.error:
+        print(f"input error: {rec.error}", file=sys.stderr)
+    if path:
+        r = analyze(path)
+        print(f"{mmss(r.seconds)} recorded, peak {max(r.peak_db):.1f} dBFS, {r.clipped} clipped, "
+              f"{len(r.dropouts)} dropouts")
+        for p in r.problems:
+            print("  ! " + p)
+    cfg.vinyl_input, cfg.vinyl_rate = src.name, rate
+    cfg.save()
+    return 0 if path else 1
+
+
+def cmd_vinyl_check(args, cfg) -> int:
+    from .vinyl.analyze import analyze, detect_tracks, mmss
+    bad = 0
+    for path in args.sides:
+        r = analyze(path)
+        tracks = detect_tracks(r)
+        print(f"{path}: {mmss(r.seconds)}, {r.rate / 1000:g} kHz / {r.bits}-bit, peak "
+              + " / ".join(f"{p:.1f}" for p in r.peak_db) + f" dBFS, {r.clipped} clipped, "
+              f"{len(r.dropouts)} dropouts, {len(tracks)} tracks")
+        for i, (a, b) in enumerate(tracks, 1):
+            print(f"  {i:2d}. {mmss(a)} – {mmss(b)}  ({mmss(b - a)})")
+        for p in r.problems:
+            print("  ! " + p)
+        bad += not r.ok
+    return 1 if bad else 0
+
+
+def cmd_vinyl_split(args, cfg) -> int:
+    from .metadata import AlbumMeta
+    from .vinyl.analyze import analyze, detect_tracks
+    from .vinyl.export import Session, Side, export
+    from .vinyl.meta import search, sides as release_sides
+    album = AlbumMeta(album=args.album, album_artist=args.artist, date=args.year, source="manual")
+    if args.release:
+        found, errors = search("", args.release, args.kind, cfg.discogs_token)
+        for e in errors:
+            print(e, file=sys.stderr)
+        if not found:
+            return 1
+        album = found[0]
+        album.album = args.album or album.album
+        album.album_artist = args.artist or album.album_artist
+        album.date = args.year or album.date
+        from .metadata import fetch_cover_anywhere
+        try:
+            fetch_cover_anywhere(album, cfg.cover_size, cfg.discogs_token)
+        except Exception:
+            pass
+    if not (album.album and album.album_artist):
+        print("Give --artist and --album, or --release.", file=sys.stderr)
+        return 2
+    counts = [int(x) for x in args.tracks.split(",")] if args.tracks else []
+    per = release_sides(album) if album.tracks else {}
+    sess = Session(args.kind, album=album, declick=args.declick)
+    for i, path in enumerate(args.sides):
+        letter = "ABCDEFGHIJKLMNOP"[i]
+        r = analyze(path)
+        want = counts[i] if i < len(counts) else (len(per[letter]) if per.get(letter) else None)
+        sess.sides.append(Side(letter, path, r, detect_tracks(r, want)))
+        sess.rate = r.rate
+        print(f"Side {letter}: {len(sess.sides[-1].tracks)} tracks" + ("" if r.ok else "  (! " + "; ".join(r.problems) + ")"))
+    if args.out:
+        cfg.output_dir = args.out
+    if args.format:
+        cfg.vinyl_format = args.format
+    res = export(sess, cfg, lambda i, n, t: print(f"  [{i}/{n}] {t}") if t else None)
+    for t in res.tracks:
+        print(f"{t.number:2d}. {t.position:<4} {t.title}  {'verified' if t.verified else 'NOT VERIFIED'}"
+              + (f"  ! {t.message}" if t.message else ""))
+    print(f"Saved to {res.folder}\nLog: {res.log_path}")
+    return 0 if res.ok else 1
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="verity", description="Secure CD, DVD and Blu-ray ripper")
     p.add_argument("--version", action="version", version=f"Verity {__version__}")
@@ -438,6 +556,26 @@ def main(argv=None) -> int:
                            help="subtitle languages to keep, e.g. eng (default: settings)")
             s.add_argument("--cover", help="use this image as the box art")
             s.add_argument("--no-art", action="store_true", help="don't fetch or save box art")
+    vn = sub.add_parser("vinyl", help="vinyl / tape: list inputs, record a side, check and split recordings")
+    vns = vn.add_subparsers(dest="vncmd", required=True)
+    vns.add_parser("inputs", help="list audio inputs (USB turntables, interfaces…)")
+    s = vns.add_parser("record", help="record a side to a 24-bit WAV (Ctrl+C to stop)")
+    s.add_argument("output", help="WAV file to write")
+    s.add_argument("--input", help="input name from 'verity vinyl inputs' (default: last used)")
+    s.add_argument("--rate", type=int, help="sample rate, e.g. 96000")
+    s.add_argument("--seconds", type=float, help="stop after this many seconds")
+    s = vns.add_parser("check", help="check recorded sides for clipping, dropouts and level, and show the tracks found")
+    s.add_argument("sides", nargs="+", help="WAV files, one per side (A, B, …)")
+    s = vns.add_parser("split", help="split recorded sides into tagged, verified FLAC tracks")
+    s.add_argument("sides", nargs="+", help="WAV files, one per side, in order (A, B, …)")
+    s.add_argument("--artist", default=""); s.add_argument("--album", default="")
+    s.add_argument("--year", default="")
+    s.add_argument("--release", help="Discogs release link or number for the track list")
+    s.add_argument("--tracks", help="tracks per side, e.g. 5,4 (default: from --release, else found automatically)")
+    s.add_argument("--kind", choices=["vinyl", "cassette", "reel", "dat"], default="vinyl")
+    s.add_argument("--format", choices=["flac", "wav", "both"])
+    s.add_argument("--declick", action="store_true", help="remove clicks with FFmpeg's adeclick")
+    s.add_argument("--out", help="output folder (default: your music folder)")
     args = p.parse_args(argv)
     cfg = Config.load()
 
@@ -447,6 +585,9 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "split":
             return cmd_split(args, cfg)
+        if args.cmd == "vinyl":
+            return {"inputs": cmd_vinyl_inputs, "record": cmd_vinyl_record,
+                    "check": cmd_vinyl_check, "split": cmd_vinyl_split}[args.vncmd](args, cfg)
         if args.cmd == "video":
             return {"info": cmd_video_info, "rip": cmd_video_rip,
                     "audio": cmd_video_audio}[args.vcmd](args, cfg)

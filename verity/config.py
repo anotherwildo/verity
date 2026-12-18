@@ -55,7 +55,15 @@ class Config:
     rip_htoa: bool = True                # rip hidden audio before track 1 when present
     accuraterip: bool = True
     use_gnudb: bool = True
-    discogs_token: str = ""              # optional, for searching Discogs by name
+    discogs_token: str = ""
+    tracks_to_mkv: bool = False          # Tracks tab: save MP4/AVI… edits as MKV
+    # ---- vinyl & tape
+    vinyl_input: str = ""                # PipeWire node name
+    vinyl_rate: int = 96000
+    vinyl_kind: str = "vinyl"            # vinyl | cassette | reel | dat
+    vinyl_format: str = "flac"           # flac | wav | both
+    vinyl_declick: bool = False
+    vinyl_dir: str = ""                  # where side recordings go ("" = Music/Verity recordings)              # optional, for searching Discogs by name
     embed_cover: bool = True
     cover_size: str = "500"              # 250 | 500 | 1200 | full
     save_cover_file: bool = True
