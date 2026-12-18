@@ -1,0 +1,52 @@
+# Verity rip queue.  Start:  docker compose up -d --build
+# Then open http://<this computer>:8642 and paste the token from:
+#   docker compose logs verity | grep token
+# Full instructions: docker/README.md
+services:
+  verity:
+    build: .
+    image: verity:local
+    container_name: verity
+    restart: unless-stopped
+    ports:
+      - "8642:8642"
+    environment:
+      PUID: "1000"                 # files are written as this user (id -u)
+      PGID: "1000"                 # … and group (id -g)
+      TZ: America/New_York
+      # MAKEMKV_KEY: "T-…"         # MakeMKV beta key or your purchased key
+      # VERITY_AUTO_CD: matched    # matched | always | off: queue CDs when inserted
+      # VERITY_AUTO_VIDEO: matched # same for DVD / Blu-ray
+      # TMDB_API_KEY: ""           # optional, for discs TheDiscDB doesn't know
+    devices:
+      # Each drive needs its block device AND its SCSI generic device (MakeMKV uses the
+      # second). `docker/find-drives.sh` prints these lines for the drives you have.
+      - /dev/sr0:/dev/sr0
+      - /dev/sg0:/dev/sg0
+      # - /dev/sr1:/dev/sr1
+      # - /dev/sg1:/dev/sg1
+    volumes:
+      - ./config:/config               # settings, queue, MakeMKV key/cache
+      - /run/udev:/run/udev:ro         # lets Verity see what kind of disc is in a drive
+      # Where rips go: any folder on this computer, an external drive, or a network share.
+      - /srv/media/Music:/music        # audio CDs (FLAC)
+      - /srv/media/Videos:/videos      # DVD / Blu-ray (MKV, Jellyfin layout)
+      # Network shares defined below can be used instead, e.g.:
+      # - nas-music:/music
+      # - nas-videos:/videos
+
+# Network shares mounted by Docker itself (no need to mount them on the host first).
+# Uncomment one style and fill in your NAS's address and share names.
+# volumes:
+#   nas-music:                        # NFS
+#     driver: local
+#     driver_opts:
+#       type: nfs
+#       o: "addr=192.168.1.20,rw,nfsvers=4"
+#       device: ":/export/music"
+#   nas-videos:                       # SMB / CIFS (Windows shares, Samba, most NAS boxes)
+#     driver: local
+#     driver_opts:
+#       type: cifs
+#       o: "username=verity,password=CHANGE_ME,uid=1000,gid=1000,vers=3.0"
+#       device: "//192.168.1.20/videos"

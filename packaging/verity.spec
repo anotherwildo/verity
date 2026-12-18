@@ -78,6 +78,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
   time), discs queued when inserted, unknown discs held for review, survives restarts
 - Web page and JSON API (token protected); verity queue list/add/follow/cancel/retry/log
 - systemd user service: systemctl --user enable --now verity
+- Dockerfile and compose.yaml: the service in a container, rips to folders or NFS/SMB shares
 
 * Fri Dec 18 2026 anotherwildo - 1.7.0-1
 - Vinyl & Tape tab: record sides from USB turntables or audio interfaces (24-bit, up to

@@ -270,6 +270,13 @@ it). Don't rip in the window and the service on the same drive at the same time.
 The JSON API (`/api/status`, `/api/jobs`, `/api/jobs/<id>/events`, …) is described at the
 top of `verity/server/api.py`.
 
+### In Docker
+
+`compose.yaml` runs the service in a container with everything included (FFmpeg with
+DVD/Blu-ray support, libdvdcss, mkvtoolnix, and MakeMKV built from source on your
+machine). Rips can go to any folder, external drive or network share (NFS or SMB). See
+[docker/README.md](docker/README.md).
+
 ## Vinyl and tape
 
 The **Vinyl & Tape** tab records records (and cassettes, reel-to-reel and DAT) side by

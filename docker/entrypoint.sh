@@ -1,0 +1,72 @@
+#!/bin/sh
+# Start Verity as the user who should own the files (PUID / PGID), with access to the
+# drives that were passed in, and a config suited to a container on first start.
+set -e
+
+PUID="${PUID:-1000}"
+PGID="${PGID:-1000}"
+
+if [ "$(id -u)" = 0 ]; then
+    getent group "$PGID" >/dev/null || groupadd -o -g "$PGID" verity
+    getent passwd "$PUID" >/dev/null || useradd -o -u "$PUID" -g "$PGID" -d /config -M -s /sbin/nologin verity
+    USER_NAME="$(getent passwd "$PUID" | cut -d: -f1)"
+    # join the groups that own the drives (cdrom on most systems)
+    for dev in /dev/sr* /dev/sg*; do
+        [ -e "$dev" ] || continue
+        gid="$(stat -c %g "$dev")"
+        [ "$gid" = 0 ] && continue
+        name="$(getent group "$gid" | cut -d: -f1)"
+        if [ -z "$name" ]; then
+            name="drives$gid"
+            groupadd -o -g "$gid" "$name"
+        fi
+        usermod -aG "$name" "$USER_NAME"
+    done
+    mkdir -p /config
+    chown "$PUID:$PGID" /config
+fi
+
+# first start: container defaults; every start: settings given as environment variables
+python3 - <<'PY'
+import os
+from verity.config import Config, CONFIG_FILE
+first = not os.path.exists(CONFIG_FILE)
+cfg = Config.load()
+if first:
+    cfg.output_dir, cfg.video_output_dir = "/music", "/videos"
+    cfg.server_host = "0.0.0.0"
+    cfg.eject_when_done = True
+for env, key, conv in (("VERITY_TOKEN", "server_token", str), ("VERITY_AUTO_CD", "server_auto_cd", str),
+                       ("VERITY_AUTO_VIDEO", "server_auto_video", str),
+                       ("VERITY_MUSIC_DIR", "output_dir", str), ("VERITY_VIDEO_DIR", "video_output_dir", str),
+                       ("VERITY_DB_URL", "veritydb_url", str), ("VERITY_DISCOGS_TOKEN", "discogs_token", str),
+                       ("TMDB_API_KEY", "tmdb_api_key", str)):
+    if os.environ.get(env):
+        setattr(cfg, key, conv(os.environ[env]))
+cfg.server_host = "0.0.0.0"            # inside a container: reachable through the published port
+os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+cfg.save()
+key = os.environ.get("MAKEMKV_KEY", "").strip()
+if key:
+    d = os.path.expanduser("~/.MakeMKV")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "settings.conf")
+    lines = []
+    if os.path.exists(p):
+        lines = [l for l in open(p, encoding="utf-8", errors="replace").read().splitlines()
+                 if not l.startswith("app_Key")]
+    lines.append(f'app_Key = "{key}"')
+    open(p, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+[ "$(id -u)" = 0 ] && chown -R "$PUID:$PGID" /config 2>/dev/null || true
+
+if [ "$1" = "serve" ] || [ "$1" = "queue" ] || [ "$1" = "drives" ] || [ "$1" = "offset" ] \
+   || [ "$1" = "info" ] || [ "$1" = "rip" ] || [ "$1" = "video" ] || [ "$1" = "split" ] \
+   || [ "$1" = "--version" ]; then
+    set -- verity "$@"
+fi
+if [ "$(id -u)" = 0 ]; then
+    exec setpriv --reuid="$PUID" --regid="$PGID" --init-groups --reset-env -- \
+        env HOME=/config XDG_CONFIG_HOME=/config PYTHONUNBUFFERED=1 PATH="$PATH" TZ="${TZ:-}" "$@"
+fi
+exec "$@"

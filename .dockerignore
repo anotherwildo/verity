@@ -1,0 +1,10 @@
+.git
+.github
+**/__pycache__
+*.pyc
+tests
+build
+dist
+*.egg-info
+config
+server/verity-db/node_modules
