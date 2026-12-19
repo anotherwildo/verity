@@ -361,7 +361,8 @@ class GapDetector:
         import tempfile
         binary = cdrdao_binary()
         if not binary:
-            raise TOCError("cdrdao is not installed (sudo dnf install cdrdao)")
+            from .platform import install_hint
+            raise TOCError(f"cdrdao is not installed ({install_hint('cdrdao')})")
         with tempfile.TemporaryDirectory(prefix="verity-gaps-") as tmp:
             toc_file = os.path.join(tmp, "disc.toc")
             from . import platform as plat

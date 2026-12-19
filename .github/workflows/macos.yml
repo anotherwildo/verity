@@ -44,8 +44,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Tools from Homebrew
-        if: ${{ !matrix.light }}
-        run: brew install flac libcdio-paranoia cdrdao ffmpeg libdiscid mkvtoolnix
+        run: |
+          if [ "${{ matrix.light }}" = "true" ]; then brew install flac libdiscid
+          else brew install flac libcdio-paranoia cdrdao ffmpeg libdiscid mkvtoolnix; fi
       - name: Python packages
         run: python -m pip install pyqt6 mutagen numpy discid pytest pyinstaller pillow
       - name: FFmpeg stream hashes

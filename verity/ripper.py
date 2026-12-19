@@ -259,7 +259,8 @@ class Ripper:
         self.cancel_event = threading.Event()
         self.flac = shutil.which("flac")
         if cfg.output_format in ("flac", "both") and not self.flac:
-            raise RipError("The 'flac' encoder is not installed (sudo dnf install flac)")
+            from .platform import install_hint
+            raise RipError(f"The 'flac' encoder is not installed ({install_hint('flac')})")
 
     def cancel(self):
         self.cancel_event.set()

@@ -674,7 +674,8 @@ class MainWindow(QMainWindow):
         if not (self.toc and self.cfg.detect_gaps):
             return
         if not cdrdao_binary():
-            self.say("Gap detection skipped: install cdrdao (sudo dnf install cdrdao).")
+            from .platform import install_hint
+            self.say(f"Gap detection skipped: install cdrdao ({install_hint('cdrdao')}).")
             return
         det = GapDetector(self.toc.device or self.current_drive().device)
         self.gap_detector = det
