@@ -1360,3 +1360,17 @@ def test_remove_tracks_from_other_formats(tmp_path, ext, acodec):
     assert mkv.endswith(".mkv") and not os.path.exists(src) and os.path.exists(mkv)
     if me.mkvmerge_binary():
         assert me.read_file(mkv).is_matroska
+
+
+def test_streamhash_formats():
+    v1 = "0,v,SHA256=" + "a" * 64 + "\n1,a,SHA256=" + "b" * 64 + "\n"
+    v2 = ("#format: stream checksums\n#version: 2\n#hash: SHA256\n"
+          "#extradata 0,                              22, " + "f" * 64 + "\n"
+          "#tb 0: 1/1000\n#media_type 0: video\n#codec_id 0: mpeg2video\n"
+          "#tb 1: 1/1000\n#media_type 1: audio\n#codec_id 1: mp2\n#stream#, size, hash\n"
+          "0,        4333, " + "a" * 64 + ", S=1,       40, " + "c" * 64 + "\n"
+          "1,       48901, " + "b" * 64 + "\n")
+    for text in (v1, v2):
+        s = vdb.parse_streamhash(text, {1: ("mp2", "eng")})
+        assert [(x.index, x.type, x.hash) for x in s] == [(0, "video", "a" * 64), (1, "audio", "b" * 64)]
+        assert s[1].lang == "eng"

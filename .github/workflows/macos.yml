@@ -49,7 +49,19 @@ jobs:
           ffmpeg -version | head -1
           ffmpeg -v error -f lavfi -i testsrc=size=64x48:rate=10:duration=1 -f lavfi -i sine=duration=1 \
             -map 0 -map 1 -c:v mpeg2video -c:a mp2 -y "$RUNNER_TEMP/t.mkv"
-          ffmpeg -v error -nostdin -i "$RUNNER_TEMP/t.mkv" -map 0 -c copy -f streamhash -hash sha256 - || true
+          python - "$RUNNER_TEMP/t.mkv" <<'PY'
+          # the rip database needs the same hash from every FFmpeg version: raw packet data
+          import hashlib, subprocess, sys
+          from verity.video import veritydb as vdb
+          f = sys.argv[1]
+          s = vdb.stream_hashes(f)
+          print(s)
+          for st, sel in zip(s, ("0:v", "0:a")):
+              raw = subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-map", sel, "-c", "copy",
+                                    "-f", "data", "-"], capture_output=True).stdout
+              assert st.hash == hashlib.sha256(raw).hexdigest(), (st, hashlib.sha256(raw).hexdigest())
+          print("stream hashes are the packet data")
+          PY
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen

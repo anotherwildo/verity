@@ -10,6 +10,7 @@ random install id that the server stores only as a salted hash.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import urllib.request
 import uuid
@@ -43,17 +44,39 @@ def stream_hashes(path: str) -> list[Stream]:
                            capture_output=True, text=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return []
+    return parse_streamhash(r.stdout, meta)
+
+
+def parse_streamhash(text: str, meta: dict | None = None) -> list[Stream]:
+    """Read FFmpeg's streamhash output.
+
+    Version 1 (FFmpeg up to 7):  ``0,v,SHA256=<hex>``
+    Version 2 (FFmpeg 8 and later): ``#media_type 0: video`` headers, then
+    ``0, <size>, <hex>[, S=<n>, <size>, <hex>]``; the first hash is the packet data, the
+    same thing version 1 hashes, so rips hashed by either version still match."""
+    meta = meta or {}
+    kinds = {}
     out = []
-    for line in r.stdout.splitlines():
-        parts = line.strip().split(",")
-        if len(parts) != 3 or "=" not in parts[2]:
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r"#media_type (\d+):\s*(\w+)", line)
+        if m:
+            kinds[int(m.group(1))] = m.group(2)
             continue
-        typ = TYPES.get(parts[1])
-        if not typ:
+        if not line or line.startswith("#"):
             continue
-        idx = int(parts[0])
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3 and "=" in parts[2] and parts[0].isdigit():          # version 1
+            idx, typ, digest = int(parts[0]), TYPES.get(parts[1]), parts[2].split("=", 1)[1]
+        elif len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():     # version 2
+            idx, digest = int(parts[0]), parts[2]
+            typ = TYPES.get((kinds.get(idx) or " ")[0])
+        else:
+            continue
+        if not typ or not re.fullmatch(r"[0-9a-fA-F]{32,}", digest):
+            continue
         codec, lang = meta.get(idx, ("", ""))
-        out.append(Stream(idx, typ, parts[2].split("=", 1)[1].lower(), codec, lang))
+        out.append(Stream(idx, typ, digest.lower(), codec, lang))
     return out
 
 
