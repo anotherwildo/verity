@@ -35,12 +35,12 @@ RUN mkdir -p /stage && if [ "$MAKEMKV" = 1 ]; then \
            if [ -f "/src-dl/$f" ]; then cp "/src-dl/$f" .; \
            else curl -fSL --retry 4 --retry-delay 5 -A "Mozilla/5.0 (X11; Linux x86_64)" \
                      -o "$f" "https://www.makemkv.com/download/$f"; fi; \
-           tar xzf "$f" || { echo "makemkv.com sent a web page instead of $f (it blocks some networks)."; \
+           mkdir -p "/src/$part" && tar xzf "$f" -C "/src/$part" --strip-components=1 || { echo "makemkv.com sent a web page instead of $f (it blocks some networks)."; \
              echo "Download makemkv-oss and makemkv-bin ${MAKEMKV_VERSION} in a browser, put them in docker/makemkv/ and build again."; exit 1; }; \
          done \
-      && cd "/src/makemkv-oss-${MAKEMKV_VERSION}" && ./configure --disable-gui --prefix=/usr \
+      && cd /src/oss && ./configure --disable-gui --prefix=/usr \
       && make -j"$(nproc)" && make install DESTDIR=/stage \
-      && cd "/src/makemkv-bin-${MAKEMKV_VERSION}" && mkdir -p tmp && echo accepted > tmp/eula_accepted \
+      && cd /src/bin && mkdir -p tmp && echo accepted > tmp/eula_accepted \
       && make install PREFIX=/usr DESTDIR=/stage ; \
     fi
 
