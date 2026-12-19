@@ -116,6 +116,10 @@ jobs:
           for i in $(seq 1 30); do curl -sf localhost:18642/ >/dev/null && break; sleep 1; done
           curl -sf localhost:18642/ | head -c 200; echo
           kill %1
+          # the window opens and stays open (catches anything missing from the bundle)
+          QT_QPA_PLATFORM=offscreen dist/Verity.app/Contents/MacOS/Verity > gui.log 2>&1 &
+          sleep 10
+          if kill -0 $! 2>/dev/null; then kill $!; echo "GUI running"; else cat gui.log; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:

@@ -116,7 +116,7 @@ def parse_avfoundation(text: str) -> list[Source]:
             continue
         m = re.search(r"\]\s*\[(\d+)\]\s*(.+)$", line)
         if audio and m:
-            name = m.group(2).strip()
+            name = re.sub(r"\s*\[uid:[^\]]*\]\s*$", "", m.group(2)).strip()   # FFmpeg 9 adds the uid
             usb = any(w in name.lower() for w in ("usb", "turntable", "lp", "codec"))
             out.append(Source(f"avf:{m.group(1)}", name, [], 0, usb))
     return sorted(out, key=lambda s: (not s.usb, s.description.lower()))

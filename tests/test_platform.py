@@ -66,7 +66,7 @@ def test_avfoundation_inputs():
 [AVFoundation indev @ 0x1] [0] FaceTime HD Camera
 [AVFoundation indev @ 0x1] AVFoundation audio devices:
 [AVFoundation indev @ 0x1] [0] MacBook Pro Microphone
-[AVFoundation indev @ 0x1] [1] USB AUDIO  CODEC
+[AVFoundation indev @ 0x1] [1] USB AUDIO  CODEC [uid:AppleUSBAudioEngine:BurrBrown:1]
 """
     s = cap.parse_avfoundation(text)
     assert [(x.name, x.description, x.usb) for x in s] == [("avf:1", "USB AUDIO  CODEC", True),
