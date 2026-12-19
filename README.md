@@ -484,6 +484,9 @@ Verity uses the same command-line tools as on Linux. Install them with
 brew install flac libcdio-paranoia cdrdao ffmpeg mkvtoolnix libdiscid
 ```
 
+(On an Intel Mac, Homebrew no longer has ready-made builds, so the first install compiles
+FFmpeg and the others and can take an hour; Verity itself runs normally.)
+
 For DVDs and Blu-rays, also install [MakeMKV](https://www.makemkv.com/download/) (drag it
 to Applications; Verity finds it there). For previews, install IINA or VLC (QuickTime can't
 play MKV). When something is missing, Verity says what and gives the command when it starts.
