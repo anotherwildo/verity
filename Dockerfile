@@ -38,9 +38,9 @@ RUN mkdir -p /stage && if [ "$MAKEMKV" = 1 ]; then \
            tar xzf "$f" || { echo "makemkv.com sent a web page instead of $f (it blocks some networks)."; \
              echo "Download makemkv-oss and makemkv-bin ${MAKEMKV_VERSION} in a browser, put them in docker/makemkv/ and build again."; exit 1; }; \
          done \
-      && cd /src/makemkv-oss-* && ./configure --disable-gui --prefix=/usr \
+      && cd "/src/makemkv-oss-${MAKEMKV_VERSION}" && ./configure --disable-gui --prefix=/usr \
       && make -j"$(nproc)" && make install DESTDIR=/stage \
-      && cd /src/makemkv-bin-* && mkdir -p tmp && echo accepted > tmp/eula_accepted \
+      && cd "/src/makemkv-bin-${MAKEMKV_VERSION}" && mkdir -p tmp && echo accepted > tmp/eula_accepted \
       && make install PREFIX=/usr DESTDIR=/stage ; \
     fi
 
