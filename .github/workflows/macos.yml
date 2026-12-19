@@ -1,0 +1,146 @@
+# Tests Verity on macOS and builds Verity.app + a DMG for Apple Silicon and Intel Macs.
+# On a published release the DMGs are added to it.
+#
+# Signing and notarizing switch on by themselves once these repository secrets exist
+# (see "Signing the Mac app" in README.md):
+#   APPLE_CERT_P12        base64 of your "Developer ID Application" certificate (.p12)
+#   APPLE_CERT_PASSWORD   the .p12's export password
+#   APPLE_SIGN_IDENTITY   e.g. "Developer ID Application: William Maitland (ABCDE12345)"
+#   APPLE_ID              your Apple ID email
+#   APPLE_TEAM_ID         10-character team ID
+#   APPLE_APP_PASSWORD    an app-specific password from account.apple.com
+name: macOS
+
+on:
+  pull_request:
+    paths: ["verity/**", "tests/**", "packaging/macos/**", "pyproject.toml", ".github/workflows/macos.yml"]
+  push:
+    branches: [main]
+    paths: ["verity/**", "tests/**", "packaging/macos/**", "pyproject.toml", ".github/workflows/macos.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15          # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel    # Intel
+            arch: x86_64
+            # Homebrew no longer has ready-made Intel builds, so FFmpeg & co. would compile for
+            # an hour: the Intel job builds and starts the app without them (their tests skip)
+            light: true
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools from Homebrew
+        run: |
+          if [ "${{ matrix.light }}" = "true" ]; then brew install flac libdiscid
+          else brew install flac libcdio-paranoia cdrdao ffmpeg libdiscid mkvtoolnix; fi
+      - name: Python packages
+        run: python -m pip install pyqt6 mutagen numpy discid pytest pyinstaller pillow
+      - name: FFmpeg stream hashes
+        if: ${{ !matrix.light }}
+        run: |
+          ffmpeg -version | head -1
+          ffmpeg -v error -f lavfi -i testsrc=size=64x48:rate=10:duration=1 -f lavfi -i sine=duration=1 \
+            -map 0 -map 1 -c:v mpeg2video -c:a mp2 -y "$RUNNER_TEMP/t.mkv"
+          python - "$RUNNER_TEMP/t.mkv" <<'PY'
+          # the rip database needs the same hash from every FFmpeg version: raw packet data
+          import hashlib, subprocess, sys
+          from verity.video import veritydb as vdb
+          f = sys.argv[1]
+          s = vdb.stream_hashes(f)
+          print(s)
+          for st, sel in zip(s, ("0:v", "0:a")):
+              raw = subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-map", sel, "-c", "copy",
+                                    "-f", "data", "-"], capture_output=True).stdout
+              assert st.hash == hashlib.sha256(raw).hexdigest(), (st, hashlib.sha256(raw).hexdigest())
+          print("stream hashes are the packet data")
+          PY
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests
+      - name: Mac tools are found
+        run: |
+          python - <<'PY'
+          from verity import platform as plat
+          plat.setup_path()
+          assert plat.IS_MAC
+          print("missing:", plat.missing_tools())
+          print("drives:", plat.mac_drives())
+          try:
+              import discid; print("libdiscid", discid.LIBDISCID_VERSION_STRING)
+          except Exception as e:
+              print("libdiscid:", e)
+          from verity.vinyl.capture import list_sources
+          try:
+              print("inputs:", list_sources())
+          except Exception as e:
+              print("inputs:", e)
+          PY
+
+      - name: Signing certificate
+        id: cert
+        env:
+          P12: ${{ secrets.APPLE_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then echo "signed=0" >> "$GITHUB_OUTPUT"; exit 0; fi
+          KC="$RUNNER_TEMP/build.keychain-db"; KCP=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KCP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCP" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "signed=1" >> "$GITHUB_OUTPUT"
+
+      - name: Build Verity.app and the DMG
+        env:
+          MACOS_SIGN_IDENTITY: ${{ steps.cert.outputs.signed == '1' && secrets.APPLE_SIGN_IDENTITY || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: packaging/macos/build-dmg.sh
+
+      - name: The app starts
+        run: |
+          dist/Verity.app/Contents/MacOS/Verity --version
+          dist/Verity.app/Contents/MacOS/Verity drives || true
+          QT_QPA_PLATFORM=offscreen dist/Verity.app/Contents/MacOS/Verity serve --port 18642 &
+          for i in $(seq 1 30); do curl -sf localhost:18642/ >/dev/null && break; sleep 1; done
+          curl -sf localhost:18642/ | head -c 200; echo
+          kill %1
+          # the window opens and stays open (catches anything missing from the bundle)
+          QT_QPA_PLATFORM=offscreen dist/Verity.app/Contents/MacOS/Verity > gui.log 2>&1 &
+          sleep 10
+          if kill -0 $! 2>/dev/null; then kill $!; echo "GUI running"; else cat gui.log; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verity-macOS-${{ matrix.arch }}
+          path: dist/*.dmg
+
+      - name: Add the DMG to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.dmg --clobber
+
+      - name: Remove the keychain
+        if: always() && steps.cert.outputs.signed == '1'
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true

@@ -1,4 +1,4 @@
-# Verity — secure CD, DVD and Blu-ray ripping for Linux
+# Verity — secure CD, DVD and Blu-ray ripping for Linux and macOS
 
 ![Verity ripping an album](docs/screenshot.png)
 
@@ -431,6 +431,9 @@ verity rip --format flac -o ~/Music
 - Results aren't submitted to AccurateRip (only EAC/dBpoweramp may do that), and there's no
   CUETools DB check yet.
 - Pre-emphasised tracks are kept exactly as on the disc and are flagged in the log and cue.
+- The Mac version is tested on GitHub's Mac machines, which have no disc drive or audio
+  input; drive handling follows Apple's `drutil`/`diskutil` output and still needs
+  checking with a real drive. Reports are welcome.
 
 ## Development
 
@@ -468,6 +471,43 @@ sudo apt install verity-ripper
 These packages are built from this repository's release tags by
 [anotherwildo/packages](https://github.com/anotherwildo/Packages).
 
+## macOS
+
+Download `Verity-<version>-macOS-arm64.dmg` (Apple Silicon) or `…-x86_64.dmg` (Intel Macs)
+from the [latest release](https://github.com/anotherwildo/verity/releases/latest), open it
+and drag Verity to Applications. It needs macOS 12 or later.
+
+Verity uses the same command-line tools as on Linux. Install them with
+[Homebrew](https://brew.sh):
+
+```bash
+brew install flac libcdio-paranoia cdrdao ffmpeg mkvtoolnix libdiscid
+```
+
+(On an Intel Mac, Homebrew no longer has ready-made builds, so the first install compiles
+FFmpeg and the others and can take an hour; Verity itself runs normally.)
+
+For DVDs and Blu-rays, also install [MakeMKV](https://www.makemkv.com/download/) (drag it
+to Applications; Verity finds it there). For previews, install IINA or VLC (QuickTime can't
+play MKV). When something is missing, Verity says what and gives the command when it starts.
+
+Everything works the same as on Linux: audio CDs with AccurateRip and the rip database,
+DVD/Blu-ray/UHD through MakeMKV, the Vinyl & Tape tab, the Tracks tab and the rip queue.
+Mac specifics:
+
+- Drives appear as `drive:1`, `drive:2`… (the order `drutil list` gives). Verity unmounts
+  an audio CD from the Finder while it reads, and mounts it again afterwards.
+- Turntables, USB tape decks and audio interfaces are recorded through Core Audio. The
+  first recording asks for microphone access (macOS calls every input a microphone):
+  allow it, or turn Verity on later in System Settings → Privacy & Security → Microphone.
+- The rip queue service starts from the Queue tab, or at every login with the launchd
+  file in `packaging/macos/` (instructions at the top of that file).
+- Until the app is signed, macOS warns that it can't check it: right-click Verity in
+  Applications and choose **Open** the first time.
+
+Building it yourself: `packaging/macos/build-dmg.sh` on a Mac makes `dist/Verity.app` and
+the DMG.
+
 ## Publishing a release
 
 1. Bump `version` in `pyproject.toml` and add an entry to `%changelog` in
@@ -482,6 +522,30 @@ One-time setup: create the `apps` project at <https://copr.fedorainfracloud.org>
 chroots, e.g. `fedora-45-x86_64` and `fedora-rawhide-x86_64`), copy your API token from
 <https://copr.fedorainfracloud.org/api/> into a repository secret named `COPR_CONFIG`, and
 add a repository variable `COPR_PROJECT` set to `anotherwildo/apps`.
+
+The **macOS** workflow tests Verity on Apple Silicon and Intel Macs and builds both DMGs on
+every push; when a release is published it adds them to the release.
+
+### Signing the Mac app
+
+Without signing, the DMGs work but macOS warns about them. Once you have an Apple
+Developer account (99 USD a year), the workflow signs and notarizes by itself after you
+add these repository secrets (Settings → Secrets and variables → Actions):
+
+1. In Xcode (Settings → Accounts → Manage Certificates) or at developer.apple.com, create
+   a **Developer ID Application** certificate. In Keychain Access, export it with its
+   private key as a `.p12` file with a password.
+2. `APPLE_CERT_P12`: the file in base64 (`base64 -i cert.p12 | pbcopy`).
+3. `APPLE_CERT_PASSWORD`: the password you gave the `.p12`.
+4. `APPLE_SIGN_IDENTITY`: the certificate's full name, e.g.
+   `Developer ID Application: Your Name (ABCDE12345)`.
+5. `APPLE_ID`: your Apple Account email; `APPLE_TEAM_ID`: the 10-character team ID from
+   developer.apple.com → Membership.
+6. `APPLE_APP_PASSWORD`: an app-specific password made at account.apple.com → Sign-In
+   and Security.
+
+Then publish a release (or run the macOS workflow by hand) and the DMGs come out signed,
+notarized and stapled, so they open without a warning.
 
 MIT licensed.
 

@@ -94,7 +94,10 @@ class VideoDisc:
 
 # ============================================================ finding the disc
 def mount_point(device: str) -> str | None:
-    """Where `device` is mounted, from /proc/self/mounts."""
+    """Where `device` is mounted, from /proc/self/mounts (diskutil on macOS)."""
+    from .. import platform as plat
+    if plat.IS_MAC:
+        return plat.mount_point(device)
     want = os.path.realpath(device)
     try:
         with open("/proc/self/mounts", encoding="utf-8") as fh:
@@ -109,6 +112,12 @@ def mount_point(device: str) -> str | None:
 
 def mount(device: str) -> str:
     """Mount the disc with udisks (no root needed on a desktop) and return the mount point."""
+    from .. import platform as plat
+    if plat.IS_MAC:
+        mp = plat.mount(device)
+        if not mp:
+            raise DiscError(f"Couldn't mount the disc in {device}.")
+        return mp
     mp = mount_point(device)
     if mp:
         return mp
@@ -124,6 +133,9 @@ def mount(device: str) -> str:
 
 
 def volume_label(device: str) -> str:
+    from .. import platform as plat
+    if plat.IS_MAC:
+        return plat.volume_label(device)
     if device and shutil.which("blkid"):
         try:
             return subprocess.run(["blkid", "-o", "value", "-s", "LABEL", device],
@@ -209,6 +221,8 @@ def open_disc(device: str = "", path: str = "") -> VideoDisc:
             root = os.path.dirname(root.rstrip("/"))
         label = os.path.basename(root.rstrip("/"))
     else:
+        from .. import platform as plat
+        device = plat.resolve(device)        # macOS: "drive:1" → /dev/disk4
         root = mount(device)
         label = volume_label(device) or os.path.basename(root.rstrip("/"))
     kind = detect_kind(root)

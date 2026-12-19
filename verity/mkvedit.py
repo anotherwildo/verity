@@ -115,7 +115,8 @@ def read_file(path: str) -> MkvFile:
         return read_other(path)
     exe = mkvmerge_binary()
     if not exe:
-        raise EditError("mkvmerge not found. Install mkvtoolnix (sudo dnf install mkvtoolnix).")
+        from .platform import install_hint
+        raise EditError(f"mkvmerge not found. Install mkvtoolnix ({install_hint('mkvtoolnix')}).")
     r = subprocess.run([exe, "-J", path], capture_output=True, text=True, timeout=120)
     try:
         data = json.loads(r.stdout or "{}")

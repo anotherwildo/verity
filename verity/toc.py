@@ -174,6 +174,9 @@ def _read_sys(path: str) -> str:
 
 
 def list_drives() -> list[Drive]:
+    from . import platform as plat
+    if plat.IS_MAC:
+        return [Drive(f"drive:{i}", v, m, r) for i, v, m, r in plat.mac_drives()]
     drives = []
     for dev in sorted(glob.glob("/dev/sr[0-9]*")):
         name = os.path.basename(dev)
@@ -186,8 +189,19 @@ def list_drives() -> list[Drive]:
 
 
 def paranoia_binary() -> str | None:
-    """Prefer Monty's cdparanoia; fall back to libcdio's cd-paranoia."""
-    return shutil.which("cdparanoia") or shutil.which("cd-paranoia")
+    """Prefer Monty's cdparanoia; fall back to libcdio's cd-paranoia (the one on macOS)."""
+    from .platform import which
+    return which("cdparanoia", "cd-paranoia")
+
+
+def cd_device(device: str) -> str:
+    """The device cdparanoia should open.  On macOS: the drive's current disk, unmounted
+    (macOS mounts audio CDs itself, and a mounted disc can't be read directly)."""
+    from . import platform as plat
+    if not plat.IS_MAC:
+        return device
+    plat.unmount(device)
+    return plat.resolve(device)
 
 
 # ============================================================== TOC reading
@@ -214,9 +228,11 @@ class TOCError(RuntimeError):
 def read_toc(device: str) -> TOC:
     """Read the TOC, combining libdiscid (full TOC, ISRC, MCN) and cdparanoia
     (which tracks are audio, pre-emphasis flags)."""
+    from .platform import install_hint
     binary = paranoia_binary()
     if not binary:
-        raise TOCError("cdparanoia is not installed (sudo dnf install cdparanoia)")
+        raise TOCError(f"cdparanoia is not installed ({install_hint('cdparanoia')})")
+    drive_name, device = device, cd_device(device)
 
     proc = subprocess.run([binary, "-d", device, "-Q"], capture_output=True, text=True,
                           timeout=120)
@@ -239,14 +255,14 @@ def read_toc(device: str) -> TOC:
                                 at.copy_permitted if at else False,
                                 (getattr(dt, "isrc", "") or "").strip()))
         toc = TOC(tracks, disc.sectors - LEADIN, (getattr(disc, "mcn", "") or "").strip(),
-                  device)
+                  drive_name)
         if toc.mcn.strip("0") == "":
             toc.mcn = ""
         toc.extra["toc_source"] = "libdiscid + cdparanoia"
         return toc
     except Exception as exc:  # libdiscid missing, or read failed: fall back
         leadout = audio[-1].start + audio[-1].length
-        toc = TOC(audio, leadout, "", device)
+        toc = TOC(audio, leadout, "", drive_name)
         toc.extra["toc_source"] = "cdparanoia only"
         toc.extra["toc_note"] = f"libdiscid unavailable ({exc.__class__.__name__}); " \
                                 "data tracks, ISRC and MCN not read"
@@ -323,7 +339,8 @@ def parse_cdrdao_toc(text: str) -> tuple[list[GapInfo], str]:
 
 
 def cdrdao_binary() -> str | None:
-    return shutil.which("cdrdao")
+    from .platform import which
+    return which("cdrdao")
 
 
 class GapDetector:
@@ -344,10 +361,16 @@ class GapDetector:
         import tempfile
         binary = cdrdao_binary()
         if not binary:
-            raise TOCError("cdrdao is not installed (sudo dnf install cdrdao)")
+            from .platform import install_hint
+            raise TOCError(f"cdrdao is not installed ({install_hint('cdrdao')})")
         with tempfile.TemporaryDirectory(prefix="verity-gaps-") as tmp:
             toc_file = os.path.join(tmp, "disc.toc")
-            cmd = [binary, "read-toc", "--device", self.device, "--datafile", "data.wav", toc_file]
+            from . import platform as plat
+            dev = self.device
+            if plat.IS_MAC:
+                plat.unmount(dev)
+                dev = plat.cdrdao_device(dev)
+            cmd = [binary, "read-toc", "--device", dev, "--datafile", "data.wav", toc_file]
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, errors="replace", bufsize=1)
             n = max(1, len(toc.tracks))
@@ -391,5 +414,9 @@ def apply_gaps(toc: TOC, cdrdao_text: str) -> TOC:
 
 
 def eject(device: str) -> None:
+    from . import platform as plat
+    if plat.IS_MAC:
+        plat.eject(device)
+        return
     if shutil.which("eject"):
         subprocess.run(["eject", device], capture_output=True)

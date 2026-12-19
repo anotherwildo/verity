@@ -401,7 +401,9 @@ class QueueTab(QWidget):
             p = subprocess.run(["systemctl", "--user", "start", "verity"], capture_output=True)
             started = p.returncode == 0
         if not started:
-            subprocess.Popen([sys.executable, "-m", "verity", "serve"], stdout=subprocess.DEVNULL,
+            frozen = getattr(sys, "frozen", False)      # inside Verity.app
+            cmd = [sys.executable, "serve"] if frozen else [sys.executable, "-m", "verity", "serve"]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
         self.conn.setText("Starting the service…")
         QTimer.singleShot(2500, self.connect_server)

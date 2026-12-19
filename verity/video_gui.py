@@ -1192,7 +1192,8 @@ class VideoTab(QWidget):
         from .toc import eject
         d = self.current_drive()
         if d:
-            if self.disc and self.disc.device == d.device:
+            import shutil
+            if self.disc and self.disc.device == d.device and shutil.which("udisksctl"):
                 import subprocess
                 subprocess.run(["udisksctl", "unmount", "-b", d.device, "--no-user-interaction"],
                                capture_output=True)

@@ -553,6 +553,8 @@ def cmd_queue(args, cfg) -> int:
 
 
 def main(argv=None) -> int:
+    from .platform import setup_path
+    setup_path()
     p = argparse.ArgumentParser(prog="verity", description="Secure CD, DVD and Blu-ray ripper")
     p.add_argument("--version", action="version", version=f"Verity {__version__}")
     sub = p.add_subparsers(dest="cmd")

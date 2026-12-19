@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.8.1
+%global fallback_version 1.9.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -73,6 +73,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_userunitdir}/verity.service
 
 %changelog
+* Fri Dec 18 2026 anotherwildo - 1.9.0-1
+- macOS: Verity.app in a DMG for Apple Silicon and Intel Macs (Homebrew tools, MakeMKV.app)
+- Mac drives through drutil/diskutil, vinyl and tape recording through Core Audio,
+  launchd file for the rip queue service, missing-tools helper at start
+- The Queue tab starts the service from the app bundle too
+
 * Fri Dec 18 2026 anotherwildo - 1.8.1-1
 - Separate folders for movies and TV shows (Options → Settings, or /movies and /shows in Docker)
 - New episodes go into a show's existing folder, also one tagged like "Show (Year) {tvdb-…}"

@@ -55,8 +55,21 @@ class Cancelled(Exception):
     pass
 
 
+def parse_drive_index(lines, device: str) -> int | None:
+    """From `info disc:9999` DRV lines: the index whose device matches (/dev/disk4 and
+    /dev/rdisk4 are the same drive)."""
+    want = re.sub(r"^/dev/r?", "", device or "")
+    for line in lines:
+        kind, f = split_robot(line.strip())
+        if kind == "DRV" and len(f) >= 7 and f[6]:
+            if re.sub(r"^/dev/r?", "", f[6]) == want:
+                return int(f[0])
+    return None
+
+
 def makemkv_binary() -> str | None:
-    return shutil.which("makemkvcon") or shutil.which("makemkvcon64")
+    from ..platform import makemkv_binary as find
+    return find()
 
 
 def license_status() -> str:
@@ -186,7 +199,25 @@ class MakeMKV:
         self._proc: subprocess.Popen | None = None
 
     def _source(self, disc) -> str:
-        return f"dev:{disc.device}" if disc.device else f"file:{disc.root}"
+        if not disc.device:
+            return f"file:{disc.root}"
+        from .. import platform as plat
+        if plat.IS_MAC:
+            n = self.disc_index(disc.device)
+            if n is not None:
+                return f"disc:{n}"
+        return f"dev:{disc.device}"
+
+    def disc_index(self, device: str) -> int | None:
+        """MakeMKV's own number for the drive holding `device` (macOS: /dev/diskN)."""
+        lines = []
+        try:
+            p = subprocess.run([self.binary, "-r", "--cache=1", "info", "disc:9999"],
+                               capture_output=True, text=True, timeout=120)
+            lines = p.stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return parse_drive_index(lines, device)
 
     def _run(self, args, on_line: Callable[[str], None], cancel: threading.Event | None):
         cmd = [self.binary, "-r", "--progress=-same", "--noscan",
@@ -287,6 +318,11 @@ def select_all_env() -> tuple[dict | None, str | None]:
         except OSError:
             pass
     lines.append('app_DefaultSelectionString = "+sel:all"')
+    # macOS keeps MakeMKV's data (hash keys, LibreDrive firmware info) in ~/Library/MakeMKV
+    lib = os.path.expanduser("~/Library/MakeMKV")
+    if os.path.isdir(lib):
+        os.makedirs(os.path.join(home, "Library"), exist_ok=True)
+        os.symlink(lib, os.path.join(home, "Library", "MakeMKV"))
     with open(os.path.join(mk, "settings.conf"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     env = dict(os.environ, HOME=home)
