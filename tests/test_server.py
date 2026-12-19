@@ -441,7 +441,7 @@ def test_staged_rips_run_together_and_move_one_at_a_time(svc, tmp_path, monkeypa
 
 def test_serial_mode_takes_turns(svc, tmp_path):
     log = []
-    run, _ = _disk_pipeline(log)
+    run, _ = _disk_pipeline(log, rip_secs=1.5)     # long enough that the lanes always meet
     cfg = Config(output_dir=str(tmp_path / "lib"), server_disk_writes="serial")
     s = svc({"cd": run}, cfg=cfg)
     a, b = s.add("cd", "/dev/sr0"), s.add("cd", "/dev/sr1")
