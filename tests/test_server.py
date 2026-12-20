@@ -496,3 +496,31 @@ def test_series_go_to_the_shows_library_and_existing_folders(tmp_path, monkeypat
         assert os.path.exists(f) and not os.path.exists(tmp_path / "Videos" / "Test Show (2008)")
     finally:
         s.stop(); store.close()
+
+
+def test_auto_rip_settings_from_the_app(tmp_path):
+    cfg = Config(server_auto_cd="matched", server_auto_video="matched")
+    saved = []
+    store = JobStore(str(tmp_path / "q.db"))
+    s = Service(store, lambda: cfg, {"cd": lambda c, job, ctx: {}}, drives=lambda: [Drive("/dev/sr0", "P", "BD")],
+                watch=True, kind_of=lambda d: "cd", watcher_factory=lambda d: FakeWatcher(d, {}),
+                poll=0.02, grace=0.0, save_cfg=saved.append)
+    s.start()
+    api = Api(s, "tok", "127.0.0.1", 0)
+    api.serve_in_background()
+    try:
+        c = Client(f"http://127.0.0.1:{api.server_address[1]}", "tok")
+        assert c.status()["settings"] == {"auto_cd": "matched", "auto_video": "matched"}
+        assert c.set_settings(auto_cd="off") == {"auto_cd": "off", "auto_video": "matched"}
+        assert cfg.server_auto_cd == "off" and saved == [cfg]
+        s._auto_queue("/dev/sr0")                     # a disc goes in: nothing is queued now
+        assert store.list() == []
+        c.set_settings(auto_cd="always", auto_video="off")
+        s._auto_queue("/dev/sr0")
+        assert [(j.kind, j.params["require_match"]) for j in store.list()] == [("cd", False)]
+        with pytest.raises(ClientError, match="must be one of"):
+            c.set_settings(auto_cd="sometimes")
+    finally:
+        api.shutdown()
+        s.stop()
+        store.close()

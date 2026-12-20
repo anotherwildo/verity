@@ -17,6 +17,9 @@ class Client:
     @classmethod
     def from_config(cls, cfg, server: str = "", token: str = ""):
         host = cfg.server_host if cfg.server_host not in ("0.0.0.0", "::", "") else "127.0.0.1"
+        if not token and not cfg.server_token:
+            from ..config import Config
+            cfg.server_token = Config.load().server_token     # added by setup.sh while the app was open
         return cls(server or f"http://{host}:{cfg.server_port}", token or cfg.server_token)
 
     def call(self, method: str, path: str, body: dict | None = None):
@@ -40,6 +43,12 @@ class Client:
 
     def status(self):
         return self.call("GET", "/api/status")
+
+    def settings(self):
+        return self.call("GET", "/api/settings")
+
+    def set_settings(self, **changes):
+        return self.call("POST", "/api/settings", changes)
 
     def jobs(self, states=""):
         return self.call("GET", "/api/jobs" + (f"?state={states}" if states else ""))["jobs"]

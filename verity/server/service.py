@@ -16,11 +16,15 @@ def _list_drives():
     return list_drives()
 
 
+AUTO_CHOICES = ("off", "matched", "always")   # queue discs when inserted: never / recognised / all
+
+
 class Service:
     def __init__(self, store: JobStore, load_cfg=Config.load, pipelines=None,
                  drives=_list_drives, watch: bool = True, kind_of=guess_kind,
-                 watcher_factory=None, poll: float = 2.0, grace: float = 6.0):
+                 watcher_factory=None, poll: float = 2.0, grace: float = 6.0, save_cfg=None):
         self.store, self.load_cfg = store, load_cfg
+        self.save_cfg = save_cfg or (lambda cfg: cfg.save())
         self.pipelines = pipelines or PIPELINES
         self.drives_fn, self.watch, self.kind_of = drives, watch, kind_of
         self.poll, self.grace = poll, grace
@@ -197,7 +201,24 @@ class Service:
             nxt = self.store.next_for(dev)
             drives.append(dict(d, job=running.get(dev), queued=nxt.id if nxt else None))
         return {"drives": drives, "running": sorted(running.values()), "moving": moving,
-                "watching": self.watch}
+                "watching": self.watch, "settings": self.settings()}
+
+    # ---------------------------------------------------------------- settings the app can change
+    def settings(self) -> dict:
+        cfg = self.load_cfg()
+        return {"auto_cd": cfg.server_auto_cd, "auto_video": cfg.server_auto_video}
+
+    def update_settings(self, changes: dict) -> dict:
+        """Change auto-ripping while the service runs; kept in the config file."""
+        cfg = self.load_cfg()
+        for key, attr in (("auto_cd", "server_auto_cd"), ("auto_video", "server_auto_video")):
+            if key in changes:
+                value = str(changes[key])
+                if value not in AUTO_CHOICES:
+                    raise ValueError(f"{key} must be one of {', '.join(AUTO_CHOICES)}")
+                setattr(cfg, attr, value)
+        self.save_cfg(cfg)
+        return self.settings()
 
     def _ripping(self, dev: str) -> bool:
         with self._lock:

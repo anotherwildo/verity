@@ -137,6 +137,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200 if ok else 409, svc.store.get(jid).to_dict())
                 if method == "DELETE" and not action:
                     return self._send(200 if svc.store.delete(jid) else 409, {"deleted": jid})
+            if path == "/api/settings":
+                if method == "GET":
+                    return self._send(200, svc.settings())
+                if method == "POST":
+                    return self._send(200, svc.update_settings(self._body()))
             if method == "POST" and path == "/api/drives/eject":
                 from ..toc import eject
                 dev = str(self._body().get("drive", ""))
@@ -180,8 +185,9 @@ def serve(cfg, store_path: str, host: str | None = None, port: int | None = None
     announce(f"Drives: {', '.join(d['device'] + ' (' + d['label'] + ')' for d in svc.drives.values()) or 'none found'}")
     if recovered:
         announce(f"Restarting interrupted job(s): {', '.join(map(str, recovered))}")
-    announce("Discs are queued when inserted (server_auto_cd / server_auto_video in the config)"
-             if watch else "Not watching drives (--no-watch)")
+    auto = svc.settings()
+    announce(f"Auto-rip when a disc goes in: CDs {auto['auto_cd']}, DVD/Blu-ray {auto['auto_video']} "
+             "(change it in the app's Queue tab)" if watch else "Not watching drives (--no-watch)")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:

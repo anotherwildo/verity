@@ -256,9 +256,12 @@ verity queue retry 12 --allow-unknown
 verity queue log 12
 ```
 
-What gets queued when a disc goes in is set in `~/.config/verity/config.json`:
-`server_auto_cd` and `server_auto_video` are `matched` (the default: recognised discs are
-ripped, others wait for review), `always`, or `off`. Jobs use the same settings as the
+Whether a disc is ripped by itself when it goes in is set at the top of the **Queue** tab,
+separately for CDs and for DVD/Blu-ray: **Off** (rip only when you say), **Recognised discs
+only** (the default; others wait for review) or **Every disc**. The service keeps the
+choice, in a container too (in the config file these are `server_auto_cd` and
+`server_auto_video`: `off`, `matched` or `always`; the compose file's `VERITY_AUTO_CD` and
+`VERITY_AUTO_VIDEO` only set the starting value). Jobs use the same settings as the
 window (output folders, formats, offsets), so set those up there first, including each
 drive's read offset. The queue is kept in `queue.db`, so jobs interrupted by a restart
 start again.
