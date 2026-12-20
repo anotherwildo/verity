@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.9.1
+%global fallback_version 1.10.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -73,6 +73,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_userunitdir}/verity.service
 
 %changelog
+* Sun Dec 20 2026 anotherwildo - 1.10.0-1
+- Help › Ask the Tutor: learn Verity with a local AI tutor through Ollama, answering
+  from this app's manual (optional: it appears only while Ollama is running)
+
 * Sun Dec 20 2026 anotherwildo - 1.9.1-1
 - Queue tab: choose whether the service (or container) rips discs by itself when they go in,
   for CDs and for DVD/Blu-ray: off, recognised discs only, or every disc
