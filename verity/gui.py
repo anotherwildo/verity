@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 from . import __version__
 from .config import Config
 from .support import add_support_actions
+from .tutor import add_tutor_action
 from .metadata import AlbumMeta, TrackMeta
 
 STATUS_COLORS = {"ok": "#2e9e4f", "suspicious": "#d08a00", "failed": "#c0392b", "skipped": "#888888",
@@ -522,6 +523,7 @@ class MainWindow(QMainWindow):
         about = QAction("About Verity", self); about.triggered.connect(self.about)
         help_menu = self.menuBar().addMenu("&Help")
         help_menu.addAction(about)
+        add_tutor_action(help_menu, self, "Verity", "verity", "verity-ripper")
         add_support_actions(help_menu, self, "Verity")
         self.statusBar().showMessage("Ready")
 
