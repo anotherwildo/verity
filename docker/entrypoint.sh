@@ -39,10 +39,17 @@ if os.path.isdir("/movies") and not cfg.video_movies_dir:
     cfg.video_movies_dir = "/movies"
 if os.path.isdir("/shows") and not cfg.video_shows_dir:
     cfg.video_shows_dir = "/shows"
-    cfg.server_host = "0.0.0.0"
+if first:
     cfg.eject_when_done = True
-for env, key, conv in (("VERITY_TOKEN", "server_token", str), ("VERITY_AUTO_CD", "server_auto_cd", str),
-                       ("VERITY_AUTO_VIDEO", "server_auto_video", str),
+# auto-rip: the compose values are the starting point; after that the Queue tab's choice is kept
+marker = os.path.join(os.path.dirname(CONFIG_FILE), ".auto-set")
+if not os.path.exists(marker):
+    for env, key in (("VERITY_AUTO_CD", "server_auto_cd"), ("VERITY_AUTO_VIDEO", "server_auto_video")):
+        if os.environ.get(env):
+            setattr(cfg, key, os.environ[env])
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    open(marker, "w").close()
+for env, key, conv in (("VERITY_TOKEN", "server_token", str),
                        ("VERITY_MUSIC_DIR", "output_dir", str), ("VERITY_VIDEO_DIR", "video_output_dir", str),
                        ("VERITY_MOVIES_DIR", "video_movies_dir", str), ("VERITY_SHOWS_DIR", "video_shows_dir", str),
                        ("VERITY_DB_URL", "veritydb_url", str), ("VERITY_DISCOGS_TOKEN", "discogs_token", str),

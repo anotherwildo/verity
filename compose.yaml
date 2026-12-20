@@ -15,7 +15,7 @@ services:
       PGID: "1000"                 # … and group (id -g)
       TZ: America/New_York
       # MAKEMKV_KEY: "T-…"         # MakeMKV beta key or your purchased key
-      # VERITY_AUTO_CD: matched    # matched | always | off: queue CDs when inserted
+      # VERITY_AUTO_CD: matched    # matched | always | off: starting value; change it later in the Queue tab
       # VERITY_AUTO_VIDEO: matched # same for DVD / Blu-ray
       # TMDB_API_KEY: ""           # optional, for discs TheDiscDB doesn't know
     devices:

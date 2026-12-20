@@ -291,6 +291,11 @@ class CDReviewDialog(QDialog):
         self.accept()
 
 
+AUTO_TEXT = (("off", "Off (rip only when I say)"),
+             ("matched", "Recognised discs only"),
+             ("always", "Every disc"))
+
+
 # ============================================================ the tab
 class QueueTab(QWidget):
     def __init__(self, cfg, owner):
@@ -326,8 +331,24 @@ class QueueTab(QWidget):
             row.addWidget(w)
         row.setStretch(1, 2); row.setStretch(3, 1)
         root.addLayout(row)
-        self.conn = QLabel("Not connected"); self.conn.setStyleSheet("color: gray;")
+        self.conn = QLabel("Not connected")
+        self.conn.setWordWrap(True)
         root.addWidget(self.conn)
+
+        # auto-rip: what the service does when a disc goes in (kept by the service, also in a container)
+        arow = QHBoxLayout()
+        self.auto = {}
+        for key, label in (("auto_cd", "CDs"), ("auto_video", "DVD / Blu-ray")):
+            box = QComboBox()
+            for value, text in AUTO_TEXT:
+                box.addItem(text, value)
+            box.setEnabled(False)
+            box.currentIndexChanged.connect(lambda _i, k=key: self.set_auto(k))
+            self.auto[key] = box
+            arow.addWidget(QLabel(label)); arow.addWidget(box)
+        arow.insertWidget(0, QLabel("<b>Auto-rip when a disc goes in:</b>"))
+        arow.addStretch()
+        root.addLayout(arow)
 
         split = QSplitter(Qt.Orientation.Vertical)
         top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(0, 0, 0, 0)
@@ -432,6 +453,8 @@ class QueueTab(QWidget):
             self.conn.setText(f"Connected to Verity {st.get('version', '')} at {self.client.base} · "
                               f"{n} drive{'s' if n != 1 else ''} · "
                               + ("queuing discs when inserted" if st.get("watching") else "not watching drives"))
+            self.conn.setStyleSheet("color: palette(text);")
+            self.show_auto(st.get("settings") or {})
             self.fill_drives(); self.fill_jobs()
             if sel == self.selected:
                 for e in ev:
@@ -441,10 +464,40 @@ class QueueTab(QWidget):
         def failed(msg):
             self._polling = False
             self.conn.setText(msg)
+            self.conn.setStyleSheet("color: #c0392b; font-weight: bold;")
+            for box in self.auto.values():
+                box.setEnabled(False)
             local = not self.f_server.text().strip() or "localhost" in self.f_server.text() \
                 or "127.0.0.1" in self.f_server.text()
             self.b_start.setVisible(local and "isn't running" in msg)
         start_worker(self.owner, Worker(fetch), done, failed)
+
+    def show_auto(self, settings: dict):
+        for key, box in self.auto.items():
+            value = settings.get(key)
+            box.setEnabled(value is not None)
+            i = box.findData(value)
+            if i >= 0 and i != box.currentIndex() and not box.property("sending"):
+                box.blockSignals(True); box.setCurrentIndex(i); box.blockSignals(False)
+
+    def set_auto(self, key: str):
+        box = self.auto[key]
+        if not self.client or not box.isEnabled():
+            return
+        box.setProperty("sending", True)
+        value = box.currentData()
+
+        def sent(res):
+            box.setProperty("sending", False)
+            self.show_auto(res or {})
+            self.owner.statusBar().showMessage(
+                f"{'CDs' if key == 'auto_cd' else 'DVDs and Blu-rays'}: "
+                f"{dict(AUTO_TEXT)[value]}", 5000)
+        def failed(msg):
+            box.setProperty("sending", False)
+            QMessageBox.warning(self, "Auto-rip", msg)
+        client = self.client
+        start_worker(self.owner, Worker(lambda: client.set_settings(**{key: value})), sent, failed)
 
     def fill_drives(self):
         cur = self.current_drive()

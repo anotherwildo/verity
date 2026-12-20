@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.9.0
+%global fallback_version 1.9.1
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -73,6 +73,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_userunitdir}/verity.service
 
 %changelog
+* Sun Dec 20 2026 anotherwildo - 1.9.1-1
+- Queue tab: choose whether the service (or container) rips discs by itself when they go in,
+  for CDs and for DVD/Blu-ray: off, recognised discs only, or every disc
+- Queue tab: picks up a token added while the app was open; connection problems show in red
+- Container: the compose VERITY_AUTO_* values are only the starting point; the app's choice is kept
+- Container: builds MakeMKV whatever its download's folder is called
+
 * Fri Dec 18 2026 anotherwildo - 1.9.0-1
 - macOS: Verity.app in a DMG for Apple Silicon and Intel Macs (Homebrew tools, MakeMKV.app)
 - Mac drives through drutil/diskutil, vinyl and tape recording through Core Audio,
