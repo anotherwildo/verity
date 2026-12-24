@@ -505,7 +505,7 @@ class Ripper:
                     if t.files:
                         meta = meta_for(a, res.toc, t.track.number)
                         fh.write(f"#EXTINF:{int(t.track.seconds)},{meta.artist} - {meta.title}\n")
-                        fh.write(os.path.relpath(t.files[0], res.album_dir) + "\n")
+                        fh.write(os.path.relpath(t.files[0], res.album_dir).replace(os.sep, "/") + "\n")
         if self.cfg.write_cue:
             with open(os.path.join(res.album_dir, stem + ".cue"), "w", encoding="utf-8") as fh:
                 fh.write(make_cue(res))
@@ -531,7 +531,7 @@ def make_cue(res: DiscResult) -> str:
     "non-compliant" layout): each pre-gap lives at the end of the previous file and is
     marked there with INDEX 00, hidden audio before track 1 is its own file."""
     a, toc = res.album, res.toc
-    files = {t.track.number: os.path.relpath(t.files[0], res.album_dir)
+    files = {t.track.number: os.path.relpath(t.files[0], res.album_dir).replace(os.sep, "/")
              for t in res.tracks if t.files}
     lines = []
     out = lines.append

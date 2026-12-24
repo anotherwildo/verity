@@ -104,7 +104,7 @@ def test_export_verified_flac24(tmp_path):
     assert f.info.bits_per_sample == 24 and f.info.sample_rate == RATE
     assert f["TITLE"] == ["Four"] and f["SIDE"] == ["B"] and f["MEDIA"] == ["Vinyl"]
     assert f["TRACKNUMBER"] == ["4"] and f["POSITION"] == ["B1"]
-    assert res.tracks[0].files[0].endswith("Band/1975 - Test LP/01 - One.flac")
+    assert res.tracks[0].files[0].replace(os.sep, "/").endswith("Band/1975 - Test LP/01 - One.flac")
     # the cuts add up to the sides' music exactly, at the original resolution
     with wave.open(res.tracks[1].files[1]) as w:
         assert w.getsampwidth() == 3 and abs(w.getnframes() / RATE - (sides[0].tracks[1][1] - sides[0].tracks[1][0])) < 0.001

@@ -64,8 +64,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q tests
       - name: Rip a made-up CD
+        if: ${{ !cancelled() }}
         run: python packaging/windows/disc-check.py image "${{ runner.temp }}\cd"
       - name: A disc in a drive
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           python -c @"

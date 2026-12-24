@@ -359,7 +359,7 @@ def update_records(path: str, digest: str, removed: str) -> list[str]:
             if not name.endswith(".sha256"):
                 continue
             sums = os.path.join(d, name)
-            rel = os.path.relpath(path, d)
+            rel = os.path.relpath(path, d).replace(os.sep, "/")
             with open(sums, encoding="utf-8") as fh:
                 lines = fh.read().splitlines()
             hit = False

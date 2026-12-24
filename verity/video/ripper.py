@@ -490,7 +490,8 @@ class VideoRipper:
         with open(path, "w", encoding="utf-8") as fh:
             for t in res.titles:
                 if t.path and t.sha256:
-                    fh.write(f"{t.sha256}  {os.path.relpath(t.path, res.base_dir)}\n")
+                    rel = os.path.relpath(t.path, res.base_dir).replace(os.sep, "/")
+                    fh.write(f"{t.sha256}  {rel}\n")
         res.checksum_path = path
 
     def _write_log(self, res: VideoRipResult, started: datetime) -> None:

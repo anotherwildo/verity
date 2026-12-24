@@ -413,16 +413,20 @@ def test_next_episode_carries_on_from_the_library(tmp_path):
 
 
 # ---------------------------------------------------------------- naming
+def _rel(*args):
+    return vn.relative_path(*args).replace(os.sep, "/")
+
+
 def test_jellyfin_paths():
     show = Identity("Breaking Bad", 2008, is_series=True, season=1)
-    assert vn.relative_path(show, TitlePlan("episode", "Pilot", 1, 1, 1), 0) == \
+    assert _rel(show, TitlePlan("episode", "Pilot", 1, 1, 1), 0) == \
         "Breaking Bad (2008)/Season 01/Breaking Bad S01E01 - Pilot.mkv"
-    assert vn.relative_path(show, TitlePlan("episode", "A / B", 1, 2, 3), 0) == \
+    assert _rel(show, TitlePlan("episode", "A / B", 1, 2, 3), 0) == \
         "Breaking Bad (2008)/Season 01/Breaking Bad S01E02-E03 - A B.mkv"
-    assert vn.relative_path(show, TitlePlan("extra", "Gag Reel", extra_folder="deleted scenes"), 5) \
+    assert _rel(show, TitlePlan("extra", "Gag Reel", extra_folder="deleted scenes"), 5) \
         == "Breaking Bad (2008)/Season 01/deleted scenes/Gag Reel.mkv"
     movie = Identity("Mission: Impossible", 1996)
-    assert vn.relative_path(movie, TitlePlan("main"), 0) == \
+    assert _rel(movie, TitlePlan("main"), 0) == \
         "Mission - Impossible (1996)/Mission - Impossible (1996).mkv"
     assert vn.safe('a/b\\c?"d') == "abcd"
 
@@ -475,10 +479,16 @@ cfg = json.load(open(os.environ["FAKE_MKV"]))
 args = [a for a in sys.argv[1:] if not a.startswith("-")]
 with open(cfg["argv_log"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
-conf = os.path.join(os.environ["HOME"], ".MakeMKV", "settings.conf")
+conf = os.path.join(os.environ.get("HOME", ""), ".MakeMKV", "settings.conf")
 if os.path.exists(conf):
     with open(cfg["argv_log"] + ".settings", "w") as fh:
         fh.write(open(conf).read())
+if os.name == "nt":                       # there the settings are in the registry
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\MakeMKV") as k, \
+            open(cfg["argv_log"] + ".settings", "w") as fh:
+        name = "app_DefaultSelectionString"
+        fh.write(f'{name} = "{winreg.QueryValueEx(k, name)[0]}"\n')
 print('MSG:1005,0,1,"MakeMKV v1.18.1 linux(x64-release) started","%1 started","x"')
 if args[0] == "info":
     for t in cfg["titles"]:
@@ -747,7 +757,7 @@ def test_audio_rip_by_chapter(tmp_path, prefer, expect):
                       skip={3}, source_mkv=mkv).run()
     assert res.stream.codec == expect[0]
     assert [t.status for t in res.tracks] == ["ok", "ok"], [t.message for t in res.tracks]
-    assert res.album_dir.endswith("The Band/2024 - Live in Atlanta")
+    assert res.album_dir.replace(os.sep, "/").endswith("The Band/2024 - Live in Atlanta")
     f = FLAC(os.path.join(res.album_dir, "02 - Ballad.flac"))
     assert (f.info.channels, f.info.bits_per_sample, f.info.sample_rate) == expect[1:]
     assert f.info.length == pytest.approx(4.5, abs=0.02)
@@ -829,12 +839,12 @@ def test_find_box_art_order():
 
     def get(url):
         tried.append(url)
-        return (jpeg, "image/jpeg") if url.endswith("/cover.jpg") else None
+        return (jpeg, "image/jpeg") if url.replace(os.sep, "/").endswith("/cover.jpg") else None
 
     ident = Identity("Breaking Bad", 2008, is_series=True, source="TheDiscDB",
                      release="The Complete Series (Blu-ray)", release_slug="the-complete-series-blu-ray")
     data, mime, label = find_box_art(ident, get=get)
-    assert tried[0].endswith("/series/Breaking%20Bad%20%282008%29/the-complete-series-blu-ray/front.jpg")
+    assert tried[0].replace(os.sep, "/").endswith("/series/Breaking%20Bad%20%282008%29/the-complete-series-blu-ray/front.jpg")
     assert label == "TheDiscDB poster" and mime == "image/jpeg"
     # TMDB fallback for discs TheDiscDB doesn't know
     tmdb = Identity("Heat", 1995, tmdb_id="949", source="TMDB")
@@ -898,6 +908,7 @@ def test_default_drops_rule():
     assert default_drops(Config(), [t]) == {}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="in the registry there: test_windows")
 def test_select_all_settings(tmp_path, monkeypatch):
     from verity.video.makemkv import select_all_env
     real = tmp_path / ".MakeMKV"
@@ -1352,11 +1363,11 @@ def test_rename_ripped_file(tmp_path):
     os.makedirs(os.path.dirname(old)); open(old, "wb").write(b"x")
     new, warn = naming.rename_ripped(out, ident, TitlePlan("episode", "The Hall of Dolls", 1, 3), 2, old,
                                      retag=False, nfo=True)
-    assert new.endswith("Season 01/Doctor Who S01E03 - The Hall of Dolls.mkv")
+    assert new.replace(os.sep, "/").endswith("Season 01/Doctor Who S01E03 - The Hall of Dolls.mkv")
     assert os.path.exists(new) and not os.path.exists(old)
     assert os.path.exists(new[:-4] + ".nfo")
     extra, _ = naming.rename_ripped(out, ident, TitlePlan("extra", "Trailer", 1), 2, new, retag=False)
-    assert extra.endswith("extras/Trailer.mkv") and not os.path.exists(new)
+    assert extra.replace(os.sep, "/").endswith("extras/Trailer.mkv") and not os.path.exists(new)
 
 
 # ---------------------------------------------------------------- Tracks tab: MP4 / AVI

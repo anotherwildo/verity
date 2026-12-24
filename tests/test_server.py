@@ -305,7 +305,7 @@ def test_video_review_names_from_the_app(tmp_path, monkeypatch, as_tool):
         job = store.get(j.id)
         assert job.state == "done", (job.error, store.events(j.id)[-5:])
         files = [t["file"] for t in job.result["tracks"] if t["file"]]
-        assert len(files) == 1 and files[0].endswith("Test Show (2008)/Season 01/Test Show S01E01 - Pilot.mkv"), files
+        assert len(files) == 1 and files[0].replace(os.sep, "/").endswith("Test Show (2008)/Season 01/Test Show S01E01 - Pilot.mkv"), files
     finally:
         s.stop(); store.close()
 
