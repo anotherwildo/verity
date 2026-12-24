@@ -247,7 +247,10 @@ class ImageReader:
             try:
                 with wave.open(self.image, "rb"):
                     pass
-                os.symlink(os.path.abspath(self.image), self.wav)
+                try:
+                    os.symlink(os.path.abspath(self.image), self.wav)
+                except OSError:                     # Windows only lets administrators do that
+                    shutil.copyfile(self.image, self.wav)
                 return
             except (wave.Error, EOFError):
                 pass                                # e.g. WAVE_FORMAT_EXTENSIBLE: use ffmpeg

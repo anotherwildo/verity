@@ -1,11 +1,12 @@
-"""Draw Verity's app icon (a disc with a check mark) as an .iconset for iconutil."""
+"""Draw Verity's app icon (a disc with a check mark) as an .iconset for iconutil, or as an
+.ico for Windows if the name ends in that."""
 import os
 import sys
 
 from PIL import Image, ImageDraw
 
 out = sys.argv[1] if len(sys.argv) > 1 else "Verity.iconset"
-os.makedirs(out, exist_ok=True)
+os.makedirs(out if not out.endswith(".ico") else os.path.dirname(out) or ".", exist_ok=True)
 
 
 def draw(size: int) -> Image.Image:
@@ -34,6 +35,11 @@ def draw(size: int) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
+if out.endswith(".ico"):
+    sizes = (16, 24, 32, 48, 64, 128, 256)
+    draw(256).save(out, sizes=[(s, s) for s in sizes], append_images=[draw(s) for s in sizes[:-1]])
+    print("wrote", out)
+    sys.exit()
 for base in (16, 32, 128, 256, 512):
     draw(base).save(os.path.join(out, f"icon_{base}x{base}.png"))
     draw(base * 2).save(os.path.join(out, f"icon_{base}x{base}@2x.png"))

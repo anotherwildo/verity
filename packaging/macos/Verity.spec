@@ -8,7 +8,10 @@ version = re.search(r'__version__ = "([^"]+)"', open(os.path.join(root, "verity"
 a = Analysis(
     [os.path.join(SPECPATH, "verity-app.py")],
     pathex=[root],
-    datas=[(os.path.join(root, "verity", "server", "page.html"), "verity/server")],
+    datas=[(os.path.join(root, "verity", "server", "page.html"), "verity/server"),
+           (os.path.join(root, "verity", "support"), "verity/support"),
+           (os.path.join(root, "README.md"), "verity/help"),            # the tutor's manual
+           (os.path.join(root, "docs", "USER_GUIDE.md"), "verity/help")],
     hiddenimports=["verity.gui", "verity.video_gui", "verity.vinyl_gui", "verity.queue_gui",
                    "verity.tracks_gui", "verity.server.api", "verity.server.service",
                    "verity.vinyl.capture", "verity.vinyl.export", "mutagen.flac", "mutagen.wave",

@@ -1,0 +1,141 @@
+# Tests Verity on Windows and builds its installer.  On a published release the installer is
+# added to it.  Also runs by hand (Actions tab, Run workflow).
+#
+# The installer brings the tools audio CDs need: libcdio's cd-paranoia and FLAC, from MSYS2.
+name: Windows
+
+on:
+  pull_request:
+    paths: ["verity/**", "tests/**", "packaging/windows/**", "pyproject.toml", ".github/workflows/windows.yml"]
+  push:
+    branches: [main]
+    paths: ["verity/**", "tests/**", "packaging/windows/**", "pyproject.toml", ".github/workflows/windows.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"               # as in the packaged app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: cd-paranoia and FLAC
+        shell: pwsh
+        run: |
+          $sh = "C:\msys64\usr\bin\bash.exe"
+          $env:MSYSTEM = "UCRT64"; $env:CHERE_INVOKING = "1"
+          & $sh -lc @'
+          set -e
+          pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-libcdio-paranoia mingw-w64-ucrt-x86_64-flac
+          mkdir -p build/bin
+          cp /ucrt64/bin/cd-paranoia.exe /ucrt64/bin/flac.exe build/bin/
+          # and the libraries they need that Windows doesn't have
+          ldd build/bin/*.exe | awk '$3 ~ /^\/ucrt64\// {print $3}' | sort -u | xargs -I{} cp {} build/bin/
+          {
+            echo "These programs and libraries come from MSYS2 (https://packages.msys2.org), unchanged:"
+            echo
+            pacman -Q $(pacman -Qqo /ucrt64/bin/cd-paranoia.exe /ucrt64/bin/flac.exe $(ldd build/bin/*.exe | awk '$3 ~ /^\/ucrt64\// {print $3}' | sort -u) | sort -u)
+            echo
+            echo "libcdio-paranoia (cd-paranoia) and flac.exe are free software under the GNU General"
+            echo "Public License. Their source code, and how MSYS2 builds it, is linked from each"
+            echo "package's page there."
+          } > build/bin/README.txt
+          '@
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem build\bin; Get-Content build\bin\README.txt
+          "$PWD\build\bin" >> $env:GITHUB_PATH
+      - name: FFmpeg and MKVToolNix, for the tests
+        shell: pwsh
+        run: |
+          choco install ffmpeg mkvtoolnix -y --no-progress | Select-Object -Last 5
+          "C:\Program Files\MKVToolNix" >> $env:GITHUB_PATH
+      - name: Python packages
+        run: python -m pip install . pytest pyinstaller pillow pycdlib
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests
+      - name: Rip a made-up CD
+        run: python packaging/windows/disc-check.py image "${{ runner.temp }}\cd"
+      - name: A disc in a drive
+        shell: pwsh
+        run: |
+          python -c @"
+          import io, pycdlib
+          iso = pycdlib.PyCdlib(); iso.new(udf='2.60', joliet=3, vol_ident='TEST_DVD')
+          iso.add_directory('/VIDEO_TS', joliet_path='/VIDEO_TS', udf_path='/VIDEO_TS')
+          b = b'DVDVIDEO-VMG' + bytes(4084)
+          iso.add_fp(io.BytesIO(b), len(b), '/VIDEO_TS/VIDEO_TS.IFO;1', joliet_path='/VIDEO_TS/VIDEO_TS.IFO', udf_path='/VIDEO_TS/VIDEO_TS.IFO')
+          iso.write('dvd.iso'); iso.close()
+          "@
+          $d = (Mount-DiskImage "$PWD\dvd.iso" -PassThru | Get-Volume).DriveLetter
+          python packaging/windows/disc-check.py drive "${d}:" dvd
+          $bad = $LASTEXITCODE
+          python -m verity drives
+          Dismount-DiskImage "$PWD\dvd.iso" | Out-Null
+          exit $bad
+      - name: Build Verity.exe
+        run: |
+          python packaging/macos/make-icon.py build/Verity.ico
+          python -m PyInstaller --noconfirm --clean --workpath build/pyinstaller packaging/windows/Verity.spec
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$ver" packaging\windows\Verity.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "SETUP=dist/Verity-$ver-Windows-Setup.exe" >> $env:GITHUB_ENV
+      - name: Install it, check it, uninstall it
+        shell: pwsh
+        run: |
+          # without the build's own tools on the PATH, so only the installed ones count
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -notlike "*\build\bin*" -and $_ -notlike "*msys64*" }) -join ";"
+          Remove-Item Env:PYTHONUTF8
+          function Run($file, $arguments) {
+            $p = Start-Process $file -ArgumentList $arguments -PassThru
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "$file $arguments hung" }
+            if ($p.ExitCode) { throw "$file $arguments failed: $($p.ExitCode)" }
+          }
+          Run $env:SETUP "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+          $dir = "$env:ProgramFiles\Verity"
+          try { Run "$dir\Verity.exe" "--selftest selftest.txt" } finally { Get-Content selftest.txt }
+          & "$dir\verity-cli.exe" --version
+          if ($LASTEXITCODE) { throw "verity-cli failed" }
+          & "$dir\verity-cli.exe" drives
+          # the rip queue's service answers
+          $s = Start-Process "$dir\Verity.exe" -ArgumentList "serve --port 18642" -PassThru
+          $ok = $false
+          foreach ($i in 1..30) { Start-Sleep 1; try { if ((Invoke-WebRequest http://127.0.0.1:18642/ -UseBasicParsing).StatusCode -eq 200) { $ok = $true; break } } catch {} }
+          Stop-Process $s -Force
+          if (-not $ok) { throw "the rip queue's service didn't answer" }
+          # the window opens and stays open
+          $p = Start-Process "$dir\Verity.exe" -PassThru
+          do { Start-Sleep 1; $p.Refresh(); $n++ } until ($p.HasExited -or $p.MainWindowTitle -or $n -gt 40)
+          Start-Sleep 5; $p.Refresh()
+          if ($p.HasExited) { throw "Verity closed by itself" }
+          "window: '$($p.MainWindowTitle)'"
+          if (-not $p.MainWindowTitle) { throw "no window" }
+          $p.Kill(); $p.WaitForExit()
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\Verity.exe") { throw "the app is still there" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Verity-Windows
+          path: ${{ env.SETUP }}
+      - name: Add the installer to the release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$SETUP" --clobber

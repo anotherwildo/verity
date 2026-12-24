@@ -1,12 +1,18 @@
-"""User settings, stored as JSON in ~/.config/verity/config.json."""
+"""User settings, stored as JSON in ~/.config/verity/config.json (%APPDATA%\\verity on Windows)."""
 from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field, fields
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                          "verity")
+def _home_for(var: str, windows_var: str, fallback: str) -> str:
+    base = os.environ.get(var) or (os.environ.get(windows_var) if sys.platform == "win32" else None)
+    return os.path.join(base or os.path.expanduser(fallback), "verity")
+
+
+CONFIG_DIR = _home_for("XDG_CONFIG_HOME", "APPDATA", "~/.config")
+CACHE_DIR = _home_for("XDG_CACHE_HOME", "LOCALAPPDATA", "~/.cache")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 # Old addresses of the Verity rip database, and where it lives now.
@@ -16,7 +22,8 @@ MOVED_DB_URLS = {
 
 
 def default_user_dir(kind: str, fallback: str) -> str:
-    import sys
+    if sys.platform == "win32":
+        return os.path.normpath(os.path.expanduser(fallback))
     if sys.platform == "darwin":
         return os.path.expanduser({"VIDEOS": "~/Movies"}.get(kind, fallback))
     try:

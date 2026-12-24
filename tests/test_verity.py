@@ -428,15 +428,15 @@ sys.stderr.write("##: -1 [finished] @ %d\n" % (end * 1176))
 '''
 
 
-def test_paranoia_reader_command_lines(monkeypatch, tmp_path):
+def test_paranoia_reader_command_lines(monkeypatch, tmp_path, as_tool):
     import json
     toc = gap_toc()
     fake = FakeReader(toc)
     bindir = tmp_path / "bin"; bindir.mkdir()
     script = bindir / "cdparanoia"
-    script.write_text(FAKE_PARANOIA); script.chmod(0o755)
+    script.write_text(FAKE_PARANOIA); script.chmod(0o755); as_tool(script)
     (tmp_path / "disc.raw").write_bytes(fake.disc.tobytes())
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_DISC", str(tmp_path / "disc.raw"))
     monkeypatch.setenv("FAKE_ARGS", str(tmp_path / "args.log"))
     monkeypatch.setenv("FAKE_STARTS", json.dumps({str(t.number): [t.start, t.length]

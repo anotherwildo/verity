@@ -22,6 +22,10 @@ def drive_status(device: str) -> int | None:
     if plat.IS_MAC:
         has = plat.mac_has_media(device)
         return None if has is None else (DISC_OK if has else NO_DISC)
+    if plat.IS_WIN:
+        from . import windows
+        has = windows.has_media(device)
+        return None if has is None else (DISC_OK if has else NO_DISC)
     import fcntl
     try:
         fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
@@ -67,6 +71,9 @@ def has_media(device: str) -> bool | None:
     """udev's view of whether the drive holds a disc (None if udev can't say)."""
     if plat.IS_MAC:
         return plat.mac_has_media(device)
+    if plat.IS_WIN:
+        from . import windows
+        return windows.has_media(device)
     props = udev_properties(device)
     if not props:
         return None
@@ -76,6 +83,9 @@ def has_media(device: str) -> bool | None:
 def media_kind(device: str) -> str | None:
     if plat.IS_MAC:
         return plat.mac_media_kind(device)
+    if plat.IS_WIN:
+        from . import windows
+        return windows.media_kind(device)
     return classify(udev_properties(device))
 
 

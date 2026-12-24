@@ -196,7 +196,8 @@ def serve(cfg, store_path: str, host: str | None = None, port: int | None = None
             pass
     api.serve_in_background()
     try:
-        stop.wait()
+        while not stop.wait(0.5):          # with no limit, Windows wouldn't see Ctrl+C
+            pass
     finally:
         api.shutdown()
         svc.stop()

@@ -83,8 +83,7 @@ def _indicator_css(name: str) -> str:
     import tempfile
     border, fill, on = ("#9a9aa0", "#1f1f22", "#3d7fd9") if name == "dark" else \
                        ("#7a7a7a", "#ffffff", "#3d7fd9")
-    cache = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-                         "verity")
+    from .config import CACHE_DIR as cache
     try:
         os.makedirs(cache, exist_ok=True)
     except OSError:
@@ -646,7 +645,7 @@ class MainWindow(QMainWindow):
             self.drive_combo.addItem(d.label)
         self.drive_combo.blockSignals(False)
         if not self.drives:
-            self.say("No optical drive found (looked for /dev/sr*).")
+            self.say("No optical drive found.")
             return
         idx = next((i for i, d in enumerate(self.drives) if d.device == self.cfg.device), 0)
         self.drive_combo.setCurrentIndex(idx)
@@ -755,7 +754,7 @@ class MainWindow(QMainWindow):
             return
         if not cdrdao_binary():
             from .platform import install_hint
-            self.say(f"Gap detection skipped: install cdrdao ({install_hint('cdrdao')}).")
+            self.say(f"Gap detection skipped: it needs cdrdao ({install_hint('cdrdao')}).")
             return
         det = GapDetector(self.toc.device or self.current_drive().device)
         self.gap_detector = det
@@ -1404,11 +1403,18 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
+def app_icon() -> QIcon:
+    icon = QIcon.fromTheme("media-optical-audio", QIcon.fromTheme("media-optical"))
+    if icon.isNull():                    # Windows has no icon theme; the app brings its own
+        icon = QIcon(os.path.join(os.path.dirname(os.path.abspath(__file__)), "Verity.ico"))
+    return icon
+
+
 def run() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Verity")
     app.setDesktopFileName("io.github.verity.Verity")
-    app.setWindowIcon(QIcon.fromTheme("media-optical-audio", QIcon.fromTheme("media-optical")))
+    app.setWindowIcon(app_icon())
     cfg_theme = Config.load().theme
     if cfg_theme != "system":
         apply_theme(app, cfg_theme)
@@ -1422,21 +1428,22 @@ _keep: list = []
 
 
 def check_mac_tools(parent, force: bool = False):
-    """On a Mac, say once which Homebrew tools (and MakeMKV) are still missing."""
+    """On a Mac or Windows, say which tools (and MakeMKV) are still missing."""
     from . import platform as plat
-    if not (plat.IS_MAC or force):
+    if not (plat.IS_MAC or plat.IS_WIN or force):
         return None
     missing = plat.missing_tools()
     if not missing:
         return None
     rows = "".join(f"<li><b>{t}</b>: {why}</li>" for t, why, _ in missing)
-    brew = plat.brew_command(missing)
+    brew, winget = plat.brew_command(missing), plat.winget_commands(missing)
+    drag = "run its installer" if plat.IS_WIN else "drag it to Applications"
     text = (f"<p>Verity uses these tools, which aren't installed yet:</p><ul>{rows}</ul>"
             + (f"<p>Install them with <a href='https://brew.sh'>Homebrew</a>:</p><pre>{brew}</pre>"
                if brew else "")
+            + (f"<p>Install them by pasting this into Terminal:</p><pre>{winget}</pre>" if winget else "")
             + ("<p>For DVDs and Blu-rays, download MakeMKV from "
-               "<a href='https://www.makemkv.com/download/'>makemkv.com</a> and drag it to "
-               "Applications.</p>" if any(t == "makemkv" for t, _, _ in missing) else "")
+               f"<a href='https://www.makemkv.com/download/'>makemkv.com</a> and {drag}.</p>" if any(t == "makemkv" for t, _, _ in missing) else "")
             + "<p>Then reopen Verity.</p>")
     box = QMessageBox(QMessageBox.Icon.Information, "Tools to install", text, parent=parent)
     box.setTextFormat(Qt.TextFormat.RichText)

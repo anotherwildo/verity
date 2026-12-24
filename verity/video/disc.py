@@ -96,7 +96,7 @@ class VideoDisc:
 def mount_point(device: str) -> str | None:
     """Where `device` is mounted, from /proc/self/mounts (diskutil on macOS)."""
     from .. import platform as plat
-    if plat.IS_MAC:
+    if plat.IS_MAC or plat.IS_WIN:
         return plat.mount_point(device)
     want = os.path.realpath(device)
     try:
@@ -113,7 +113,7 @@ def mount_point(device: str) -> str | None:
 def mount(device: str) -> str:
     """Mount the disc with udisks (no root needed on a desktop) and return the mount point."""
     from .. import platform as plat
-    if plat.IS_MAC:
+    if plat.IS_MAC or plat.IS_WIN:
         mp = plat.mount(device)
         if not mp:
             raise DiscError(f"Couldn't mount the disc in {device}.")
@@ -134,7 +134,7 @@ def mount(device: str) -> str:
 
 def volume_label(device: str) -> str:
     from .. import platform as plat
-    if plat.IS_MAC:
+    if plat.IS_MAC or plat.IS_WIN:
         return plat.volume_label(device)
     if device and shutil.which("blkid"):
         try:

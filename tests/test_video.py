@@ -534,12 +534,13 @@ print('MSG:5005,0,0,"1 titles saved","x"')
 
 
 @pytest.fixture
-def fake_makemkv(tmp_path, monkeypatch):
+def fake_makemkv(tmp_path, monkeypatch, as_tool):
     if not HAVE_FFMPEG:
         pytest.skip("ffmpeg/ffprobe not installed")
     exe = tmp_path / "makemkvcon"
     exe.write_text(FAKE_MAKEMKV)
     exe.chmod(0o755)
+    exe = as_tool(exe)
     conf = tmp_path / "fake.json"
 
     def setup(titles):
@@ -1063,16 +1064,15 @@ def test_preview_streams_to_default_player(tmp_path, monkeypatch):
     from verity.video import player as pl
     out = tmp_path / "got.bin"
     fake = tmp_path / "dragon"
-    fake.write_text(f"#!{sys.executable}\nimport sys, urllib.request\n"
+    fake.write_text(f"import sys, urllib.request\n"
                     f"open({str(out)!r}, 'wb').write(urllib.request.urlopen(sys.argv[1]).read())\n")
-    fake.chmod(0o755)
     mkv = _concert_mkv(str(tmp_path / "c.mkv"))
     monkeypatch.setattr(pl, "cannot_read", lambda kind: "")
     monkeypatch.setattr(pl, "reader_command", lambda d, t, s=0: ["ffmpeg", "-v", "error", "-i", mkv,
                                                                  "-map", "0", "-c", "copy",
                                                                  "-f", "matroska", "-"])
     p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9),
-                   default_app=lambda: ("Dragon Player", [str(fake), "%U"]))
+                   default_app=lambda: ("Dragon Player", [sys.executable, str(fake), "%U"]))
     assert p.player_name == "Dragon Player"
     for _ in range(200):
         if not p.running:
@@ -1094,9 +1094,9 @@ def test_preview_reports_reader_errors(tmp_path, monkeypatch):
     monkeypatch.setattr(pl, "reader_command", lambda d, t, s=0: [
         "ffmpeg", "-v", "error", "-i", str(tmp_path / "missing.mkv"), "-f", "matroska", "-"])
     fake = tmp_path / "player"
-    fake.write_text("#!/bin/sh\nsleep 5\n"); fake.chmod(0o755)
+    fake.write_text("import time; time.sleep(5)\n")
     p = pl.Preview(vd.VideoDisc("", str(tmp_path), "dvd"), vd.VideoTitle(1, 9),
-                   default_app=lambda: ("Player", [str(fake), "%U"]))
+                   default_app=lambda: ("Player", [sys.executable, str(fake), "%U"]))
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(p.server.url)
     for _ in range(50):

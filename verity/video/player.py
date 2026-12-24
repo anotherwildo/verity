@@ -56,6 +56,13 @@ def default_video_app(query=None) -> tuple[str, list[str]] | None:
             if os.path.isdir(app):
                 return name, ["open", "-a", app, "%U"]
         return None
+    if plat.IS_WIN and query is None:
+        # the players that can open a stream (Windows's own can't be handed one)
+        for name, exe in (("VLC", "vlc"), ("mpv", "mpv")):
+            path = plat.which(exe)
+            if path:
+                return name, [path, "%U"]
+        return None
     if query is None:
         def query(mime):
             if not shutil.which("xdg-mime"):
@@ -112,7 +119,7 @@ def exec_with_url(argv: list[str], url: str) -> list[str]:
 def app_kind(argv: list[str]) -> str:
     """'mpv' / 'vlc' when the default app is one of those, so they can open the disc."""
     joined = " ".join(argv).lower()
-    exe = os.path.basename(argv[0]).lower()
+    exe = os.path.basename(argv[0]).lower().removesuffix(".exe")
     if exe == "mpv" or "io.mpv.mpv" in joined:
         return "mpv"
     if exe == "vlc" or "org.videolan.vlc" in joined:
@@ -285,9 +292,9 @@ def resolve_player(choice: str = "system", default_app=default_video_app) -> tup
         exe = shutil.which(k)
         if exe:
             return (k if k != "vlc" else "app"), PLAYER_NAMES[k], [exe, "%U"]
-    from ..platform import IS_MAC, install_hint
+    from ..platform import IS_MAC, IS_WIN, install_hint
     raise PlayError(f"No video player found. Install one ({install_hint('mpv')})"
-                    + ("." if IS_MAC else ", or set a default video player in System Settings → "
+                    + ("." if IS_MAC or IS_WIN else ", or set a default video player in System Settings → "
                        "Default Applications."))
 
 

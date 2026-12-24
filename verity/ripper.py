@@ -95,9 +95,14 @@ class ParanoiaReader:
         else:
             cmd += [f"{track.number}-{track.number}", out_wav]
 
+        folder = None
+        if os.name == "nt":
+            # cd-paranoia can't open paths with letters outside Windows's old code page
+            # (Japanese album names, say), so give it just the file's name
+            folder, cmd[-1] = os.path.dirname(os.path.abspath(out_wav)), os.path.basename(out_wav)
         stats, t0 = ReadStats(), time.monotonic()
         self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                      text=True, errors="replace", bufsize=1)
+                                      text=True, errors="replace", bufsize=1, cwd=folder)
         last_msgs = []
         try:
             for line in self._proc.stderr:
@@ -168,8 +173,14 @@ def peak_percent(pcm: bytes) -> float:
 _BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
+# names Windows keeps for devices, with or without an extension
+_RESERVED = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.I)
+
+
 def safe_component(s: str) -> str:
     s = _BAD.sub("_", s).strip().rstrip(". ")
+    if os.name == "nt" and _RESERVED.fullmatch(s):
+        s = "_" + s
     return (s or "_")[:180]
 
 
