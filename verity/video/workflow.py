@@ -27,8 +27,33 @@ def identify_disc(cfg: Config, disc: VideoDisc, titles: list[VideoTitle], query:
                           is_series=looks_like_series, source="manual"))
     for c in cands:
         if c.source != "TheDiscDB":
-            c.plans = guess_plans(titles, c.is_series, c.season)
+            c.plans = guess_plans(titles, c.is_series, c.season,
+                                  next_episode(cfg, c) if c.is_series else 1, cfg.video_rip_extras)
     return cands, errors
+
+
+def next_episode(cfg: Config, ident: Identity) -> int:
+    """The first episode number for this disc: one after the highest episode of this season
+    already in the library (disc 2 carries on from disc 1), else 1."""
+    import os
+    import re
+    from .naming import existing_folder, library_dir, show_folder
+    base = library_dir(cfg, ident)
+    if not base or not ident.title:
+        return 1
+    folder = ident.folder or existing_folder(base, show_folder(ident))
+    season = ident.season or 1
+    sdir = os.path.join(base, folder, f"Season {season:02d}")
+    pat = re.compile(rf"S0*{season}E(\d+)(?:-?E(\d+))?", re.I)
+    top = 0
+    try:
+        for name in os.listdir(sdir):
+            m = pat.search(name)
+            if m and name.lower().endswith((".mkv", ".mp4", ".m4v", ".avi")):
+                top = max(top, int(m.group(2) or m.group(1)))
+    except OSError:
+        return 1
+    return top + 1
 
 
 def finish_discdb(cfg: Config, ident: Identity, titles: list[VideoTitle]) -> Identity:
@@ -40,13 +65,16 @@ def finish_discdb(cfg: Config, ident: Identity, titles: list[VideoTitle]) -> Ide
     return ident
 
 
-def replan(cfg: Config, ident: Identity, titles: list[VideoTitle], first_episode: int = 1,
+def replan(cfg: Config, ident: Identity, titles: list[VideoTitle], first_episode: int | None = None,
            errors: list[str] | None = None) -> Identity:
     """Re-guess plans after the user changes movie/series, season or first episode, then
     fill in episode names from TMDB when possible.  TheDiscDB plans are kept as they are."""
     if ident.source == "TheDiscDB":
         return ident
-    ident.plans = guess_plans(titles, ident.is_series, ident.season, first_episode)
+    if first_episode is None:
+        first_episode = next_episode(cfg, ident) if ident.is_series else 1
+    ident.plans = guess_plans(titles, ident.is_series, ident.season, first_episode,
+                              cfg.video_rip_extras)
     if ident.is_series and ident.tmdb_id and cfg.tmdb_api_key:
         try:
             apply_episode_names(ident.plans, tmdb_episodes(ident.tmdb_id, ident.season,

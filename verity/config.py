@@ -104,7 +104,14 @@ class Config:
     veritydb_url: str = ""               # e.g. https://verity-db.williammaitland.net
     veritydb_submit: bool = False        # share checksums of good rips (opt-in)
     veritydb_install: str = ""           # random id, generated on first use
-    video_rip_extras: bool = True        # rip titles TheDiscDB lists as extras
+    video_rip_extras: bool = True        # rip extras (TheDiscDB's, or titles that aren't episodes)
+    # AI naming (Ollama): after ripping a disc no database knows, a local model checks which
+    # title is which episode or extra.  Empty models = the best one installed.
+    ai_naming: bool = False
+    ai_url: str = ""                     # "" = $OLLAMA_URL or http://127.0.0.1:11434
+    ai_vision_model: str = ""            # e.g. qwen2.5vl:7b, gemma3:4b
+    ai_text_model: str = ""              # e.g. qwen3:8b; "" = the vision model
+    ai_min_confidence: float = 0.7       # below this the guess stays and the log says why
     tmdb_api_key: str = ""               # optional, for discs TheDiscDB doesn't know
     audio_keep: str = "auto"             # disc audio: auto | flac | original
     keep_audio_langs: str = ""           # Tracks tab: "eng, jpn"

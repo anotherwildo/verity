@@ -18,6 +18,12 @@ services:
       # VERITY_AUTO_CD: matched    # matched | always | off: starting value; change it later in the Queue tab
       # VERITY_AUTO_VIDEO: matched # same for DVD / Blu-ray
       # TMDB_API_KEY: ""           # optional, for discs TheDiscDB doesn't know
+      # AI naming (turn it on in the Queue tab): your Ollama server.  Ollama on this same
+      # computer listens on 127.0.0.1 only, so either run Verity with  network_mode: host
+      # (then leave this out), or use the line below together with  extra_hosts  and start
+      # Ollama with OLLAMA_HOST=0.0.0.0.
+      # VERITY_AI_URL: http://host.docker.internal:11434
+    # extra_hosts: ["host.docker.internal:host-gateway"]
     devices:
       # Each drive needs its block device AND its SCSI generic device (MakeMKV uses the
       # second). `docker/find-drives.sh` prints these lines for the drives you have.

@@ -1,6 +1,6 @@
 # Built on Fedora Copr. The version comes from pyproject.toml (see .copr/Makefile);
 # the fallback below is only used for a manual rpmbuild.
-%global fallback_version 1.10.0
+%global fallback_version 1.11.0
 
 Name:           verity
 Version:        %{?pkg_version}%{!?pkg_version:%{fallback_version}}
@@ -73,6 +73,15 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 %{_userunitdir}/verity.service
 
 %changelog
+* Thu Dec 24 2026 anotherwildo - 1.11.0-1
+- AI naming (optional, Ollama): after ripping a disc no database knows, a local picture model
+  looks at frames and subtitles of each title and matches them with TMDB's episode list, so
+  episodes get the right numbers and extras stop passing for episodes
+- Better guessing without AI: extras are ripped instead of skipped, double-length episodes
+  become S01E03-E04, short-form episodes are found, copies of a title are skipped, and
+  numbering carries on from the episodes already in the library (disc 2 after disc 1)
+- Options scroll, so they fit smaller screens; AI naming can be switched in the Queue tab
+
 * Sun Dec 20 2026 anotherwildo - 1.10.0-1
 - Help › Ask the Tutor: learn Verity with a local AI tutor through Ollama, answering
   from this app's manual (optional: it appears only while Ollama is running)

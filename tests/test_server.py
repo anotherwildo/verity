@@ -510,9 +510,12 @@ def test_auto_rip_settings_from_the_app(tmp_path):
     api.serve_in_background()
     try:
         c = Client(f"http://127.0.0.1:{api.server_address[1]}", "tok")
-        assert c.status()["settings"] == {"auto_cd": "matched", "auto_video": "matched"}
-        assert c.set_settings(auto_cd="off") == {"auto_cd": "off", "auto_video": "matched"}
-        assert cfg.server_auto_cd == "off" and saved == [cfg]
+        assert c.status()["settings"] == {"auto_cd": "matched", "auto_video": "matched",
+                                          "ai_naming": False}
+        assert c.set_settings(auto_cd="off") == {"auto_cd": "off", "auto_video": "matched",
+                                                 "ai_naming": False}
+        assert c.set_settings(ai_naming=True)["ai_naming"] is True and cfg.ai_naming
+        assert cfg.server_auto_cd == "off" and saved == [cfg, cfg]
         s._auto_queue("/dev/sr0")                     # a disc goes in: nothing is queued now
         assert store.list() == []
         c.set_settings(auto_cd="always", auto_video="off")

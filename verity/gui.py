@@ -142,7 +142,16 @@ class OptionsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Verity options")
         self.cfg = cfg
-        lay = QVBoxLayout(self)
+        # the settings scroll; OK / Cancel stay at the bottom
+        from PyQt6.QtWidgets import QFrame, QScrollArea
+        outer = QVBoxLayout(self)
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidget(content)
+        outer.addWidget(self.scroll, 1)
 
         g = QGroupBox("Secure extraction")
         f = QFormLayout(g)
@@ -245,6 +254,41 @@ class OptionsDialog(QDialog):
         f.addRow(db_hint)
         lay.addWidget(g)
 
+        g = QGroupBox("AI naming (DVD / Blu-ray)")
+        f = QFormLayout(g)
+        self.ai_on = QCheckBox("Check episode and extra names with a local AI (Ollama)")
+        self.ai_on.setChecked(cfg.ai_naming)
+        self.ai_url = QLineEdit(cfg.ai_url)
+        self.ai_url.setPlaceholderText("http://127.0.0.1:11434  (this computer)")
+        self.ai_vision = QComboBox(); self.ai_vision.setEditable(True)
+        self.ai_text = QComboBox(); self.ai_text.setEditable(True)
+        for box, value, empty in ((self.ai_vision, cfg.ai_vision_model, "best installed (can see pictures)"),
+                                  (self.ai_text, cfg.ai_text_model, "the same as the picture model")):
+            box.lineEdit().setPlaceholderText(empty)
+            box.setEditText(value)
+        self.ai_conf = QSpinBox(); self.ai_conf.setRange(30, 100); self.ai_conf.setSuffix(" %")
+        self.ai_conf.setValue(int(round(cfg.ai_min_confidence * 100)))
+        self.ai_conf.setToolTip("Below this the length-based guess stays, and the log says what the AI thought")
+        test_row = QHBoxLayout()
+        b_test = QPushButton("Test")
+        self.ai_status = QLabel(""); self.ai_status.setWordWrap(True)
+        b_test.clicked.connect(self.test_ai)
+        test_row.addWidget(b_test); test_row.addWidget(self.ai_status, 1)
+        ai_hint = QLabel("Only for discs no database knows. After ripping, Verity shows the AI "
+                         "frames and subtitles from each title, matches them with TMDB's episode "
+                         "list, then names the files: title cards and plots tell episodes apart, "
+                         "and documentaries stop passing for episodes. Nothing leaves your "
+                         "network. A picture model is needed, e.g. ollama pull qwen2.5vl:7b")
+        ai_hint.setWordWrap(True); ai_hint.setStyleSheet("color: gray;")
+        f.addRow(self.ai_on)
+        f.addRow("Ollama", self.ai_url)
+        f.addRow("Picture model", self.ai_vision)
+        f.addRow("Matching model", self.ai_text)
+        f.addRow("Use answers from", self.ai_conf)
+        f.addRow(test_row)
+        f.addRow(ai_hint)
+        lay.addWidget(g)
+
         g = QGroupBox("Extras")
         grid = QGridLayout(g)
         self.checks = {}
@@ -269,7 +313,12 @@ class OptionsDialog(QDialog):
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        outer.addWidget(bb)
+        hint = content.sizeHint()
+        screen = self.screen().availableGeometry() if self.screen() else None
+        tall = int(screen.height() * 0.85) if screen else 800
+        self.scroll.setMinimumWidth(hint.width() + self.scroll.verticalScrollBar().sizeHint().width())
+        self.resize(hint.width() + 40, min(hint.height() + 60, tall))
 
     def _folder_row(self, form, label, value):
         row = QHBoxLayout()
@@ -286,8 +335,32 @@ class OptionsDialog(QDialog):
         form.addRow(label, row)
         return edit
 
+    def test_ai(self):
+        from .video import ai
+        probe = Config(ai_url=self.ai_url.text().strip(),
+                       ai_vision_model=self.ai_vision.currentText().strip(),
+                       ai_text_model=self.ai_text.currentText().strip())
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            found = ai.check(probe)
+        finally:
+            QApplication.restoreOverrideCursor()
+        for box in (self.ai_vision, self.ai_text):
+            keep = box.currentText()
+            box.clear(); box.addItems(found["models"]); box.setEditText(keep)
+        if found["error"]:
+            self.ai_status.setText(f"<span style='color:#c0392b'>{found['error']}</span>")
+        else:
+            self.ai_status.setText(f"Ready: pictures with <b>{found['vision']}</b>, matching with "
+                                   f"<b>{found['text']}</b> at {found['url']}")
+
     def apply(self):
         c = self.cfg
+        c.ai_naming = self.ai_on.isChecked()
+        c.ai_url = self.ai_url.text().strip()
+        c.ai_vision_model = self.ai_vision.currentText().strip()
+        c.ai_text_model = self.ai_text.currentText().strip()
+        c.ai_min_confidence = self.ai_conf.value() / 100
         c.discogs_token = self.discogs_token.text().strip()
         c.video_movies_dir = self.movies_dir.text().strip()
         c.video_shows_dir = self.shows_dir.text().strip()

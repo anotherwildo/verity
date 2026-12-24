@@ -231,6 +231,18 @@ def tmdb_search(query: str, api_key: str, year: int = 0, fetch=_http_json) -> li
     return out
 
 
+def tmdb_season(tmdb_id: str, season: int, api_key: str, fetch=_http_json) -> dict[int, dict]:
+    """Episode number → {name, overview, runtime (minutes)} for one season."""
+    url, data, headers = _tmdb_req(f"/tv/{tmdb_id}/season/{season}", {}, api_key)
+    out = {}
+    for e in (fetch(url, data, headers) or {}).get("episodes") or []:
+        if e.get("episode_number") is not None:
+            out[int(e["episode_number"])] = {"name": e.get("name") or "",
+                                             "overview": e.get("overview") or "",
+                                             "runtime": e.get("runtime") or 0}
+    return out
+
+
 def tmdb_episodes(tmdb_id: str, season: int, api_key: str, fetch=_http_json) -> dict[int, str]:
     data = fetch(*_tmdb_req(f"/tv/{tmdb_id}/season/{season}", {}, api_key))
     return {int(e["episode_number"]): e.get("name") or "" for e in data.get("episodes") or []
@@ -258,25 +270,79 @@ def is_play_all(t: VideoTitle, titles: list[VideoTitle]) -> bool:
     return len(parts) >= 2
 
 
+def duplicates(titles: list[VideoTitle]) -> set[int]:
+    """Titles that are the same video as an earlier one: the same segments, or the same
+    length and size (angles, language versions, a second copy for another region)."""
+    dup, seen = set(), []
+    for t in sorted(titles, key=lambda t: t.index):
+        for o in seen:
+            same_segs = t.segment_map and t.segment_map == o.segment_map
+            same_len = abs(t.duration - o.duration) < 1.0 and (
+                not t.size or not o.size or abs(t.size - o.size) <= 0.01 * max(t.size, o.size))
+            if same_segs or same_len:
+                dup.add(t.index)
+                break
+        else:
+            seen.append(t)
+    return dup
+
+
+def episode_group(titles: list[VideoTitle]) -> tuple[list[VideoTitle], float]:
+    """The titles that look like this disc's episodes, and their typical length.
+
+    Episodes are the biggest group of titles of about the same length, between 5 and 100
+    minutes (so 11-minute cartoons and hour-long dramas both work).  One title alone counts
+    only if it is 15-90 minutes long."""
+    cands = [t for t in titles if 5 * 60 <= t.duration <= 100 * 60]
+    best: list[VideoTitle] = []
+    for c in cands:
+        group = [t for t in cands if abs(t.duration - c.duration) <= 0.2 * c.duration]
+        if (len(group), sum(t.duration for t in group)) > (len(best), sum(t.duration for t in best)):
+            best = group
+    if len(best) < 2:          # no group: the longest 15-90 minute title, if any
+        single = [t for t in cands if 15 * 60 <= t.duration <= 90 * 60]
+        best = [max(single, key=lambda t: t.duration)] if single else []
+    if not best:
+        return [], 0.0
+    return best, statistics.median(t.duration for t in best)
+
+
 def guess_plans(titles: list[VideoTitle], is_series: bool, season: int = 1,
-                first_episode: int = 1) -> dict[int, TitlePlan]:
+                first_episode: int = 1, extras: bool = True) -> dict[int, TitlePlan]:
+    """A best guess when no database knows the disc.
+
+    Films: the longest title is the film.  Series: the group of similar-length titles are
+    episodes in disc order, and a title about twice that length is a double episode
+    (S01E03-E04).  Everything else that isn't a "play all" title or a copy of another
+    title is an extra, so nothing on the disc is quietly left out."""
     plans = {t.index: TitlePlan("skip", source="guess") for t in titles}
-    real = [t for t in titles if not is_play_all(t, titles)]
+    dup = duplicates(titles)
+    real = [t for t in titles if not is_play_all(t, titles) and t.index not in dup]
     if not real:
         return plans
+    taken: set[int] = set()
     if not is_series:
         main = max(real, key=lambda t: (t.duration, t.size))
         plans[main.index] = TitlePlan("main", source="guess")
-        return plans
-    # Episodes: titles between 15 and 90 minutes whose length is within 25% of the median
-    eps = [t for t in real if 15 * 60 <= t.duration <= 90 * 60]
-    if eps:
-        med = statistics.median(t.duration for t in eps)
-        eps = [t for t in eps if abs(t.duration - med) <= med * 0.25]
-    # Blu-ray playlists are numbered in disc order; DVD titles too.  Keep that order.
-    for n, t in enumerate(sorted(eps, key=lambda t: t.index)):
-        plans[t.index] = TitlePlan("episode", f"Episode {first_episode + n}", season,
-                                   first_episode + n, first_episode + n, source="guess")
+        taken.add(main.index)
+    else:
+        eps, med = episode_group(real)
+        doubles = [t for t in real if med and t not in eps
+                   and abs(t.duration - 2 * med) <= 0.15 * 2 * med]
+        n = first_episode
+        for t in sorted(eps + doubles, key=lambda t: t.index):
+            last = n + 1 if t in doubles else n
+            plans[t.index] = TitlePlan("episode", f"Episode {n}" if last == n else
+                                       f"Episodes {n}-{last}", season, n, last, source="guess")
+            taken.add(t.index)
+            n = last + 1
+    if extras:
+        k = 0
+        for t in sorted(real, key=lambda t: t.index):
+            if t.index not in taken:
+                k += 1
+                plans[t.index] = TitlePlan("extra", f"Extra {k}", season if is_series else 0,
+                                           source="guess")
     return plans
 
 

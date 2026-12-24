@@ -206,7 +206,7 @@ def _video_candidates(args, cfg, disc, titles):
             ident.season = args.season
         if ident.source == "TheDiscDB" and (args.series or args.movie):
             ident.source = "manual"          # user overrides the database's layout
-        replan(cfg, ident, titles, args.first_episode or 1, errs)
+        replan(cfg, ident, titles, args.first_episode or None, errs)
     if args.name:
         ident.title = args.name
     if args.year:

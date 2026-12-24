@@ -54,6 +54,9 @@ for env, key, conv in (("VERITY_TOKEN", "server_token", str),
                        ("VERITY_MOVIES_DIR", "video_movies_dir", str), ("VERITY_SHOWS_DIR", "video_shows_dir", str),
                        ("VERITY_DB_URL", "veritydb_url", str), ("VERITY_DISCOGS_TOKEN", "discogs_token", str),
                        ("TMDB_API_KEY", "tmdb_api_key", str),
+                       ("VERITY_AI_URL", "ai_url", str),
+                       ("VERITY_AI_VISION_MODEL", "ai_vision_model", str),
+                       ("VERITY_AI_TEXT_MODEL", "ai_text_model", str),
                        ("VERITY_DISK_WRITES", "server_disk_writes", str),
                        ("VERITY_STAGING_DIR", "server_staging_dir", str)):
     if os.environ.get(env):
