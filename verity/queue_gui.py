@@ -347,6 +347,12 @@ class QueueTab(QWidget):
             self.auto[key] = box
             arow.addWidget(QLabel(label)); arow.addWidget(box)
         arow.insertWidget(0, QLabel("<b>Auto-rip when a disc goes in:</b>"))
+        self.ai_box = QCheckBox("AI names episodes and extras")
+        self.ai_box.setToolTip("After ripping a disc no database knows, the service's local AI "
+                               "(Ollama) checks which title is which episode or extra")
+        self.ai_box.setEnabled(False)
+        self.ai_box.toggled.connect(self.set_ai)
+        arow.addSpacing(12); arow.addWidget(self.ai_box)
         arow.addStretch()
         root.addLayout(arow)
 
@@ -467,18 +473,37 @@ class QueueTab(QWidget):
             self.conn.setStyleSheet("color: #c0392b; font-weight: bold;")
             for box in self.auto.values():
                 box.setEnabled(False)
+            self.ai_box.setEnabled(False)
             local = not self.f_server.text().strip() or "localhost" in self.f_server.text() \
                 or "127.0.0.1" in self.f_server.text()
             self.b_start.setVisible(local and "isn't running" in msg)
         start_worker(self.owner, Worker(fetch), done, failed)
 
     def show_auto(self, settings: dict):
+        if "ai_naming" in settings and not self.ai_box.property("sending"):
+            self.ai_box.blockSignals(True)
+            self.ai_box.setChecked(bool(settings["ai_naming"]))
+            self.ai_box.blockSignals(False)
+        self.ai_box.setEnabled("ai_naming" in settings)
         for key, box in self.auto.items():
             value = settings.get(key)
             box.setEnabled(value is not None)
             i = box.findData(value)
             if i >= 0 and i != box.currentIndex() and not box.property("sending"):
                 box.blockSignals(True); box.setCurrentIndex(i); box.blockSignals(False)
+
+    def set_ai(self, on: bool):
+        if not self.client:
+            return
+        box, client = self.ai_box, self.client
+        box.setProperty("sending", True)
+
+        def done(res):
+            box.setProperty("sending", False)
+            self.show_auto(res or {})
+        start_worker(self.owner, Worker(lambda: client.set_settings(ai_naming=on)), done,
+                     lambda msg: (box.setProperty("sending", False),
+                                  QMessageBox.warning(self, "AI naming", msg)))
 
     def set_auto(self, key: str):
         box = self.auto[key]

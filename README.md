@@ -59,7 +59,7 @@ every file.
 | Step | How |
 |---|---|
 | Reading | **MakeMKV** when it's installed (DVD, Blu-ray, UHD). Without it, **FFmpeg** remuxes DVDs through libdvdnav/libdvdcss and Blu-rays through libbluray/libaacs, where those libraries are installed |
-| Identification | The disc's content hash is looked up on [TheDiscDB](https://thediscdb.com), which knows which title is the film, which are episodes (with season, number and name) and which are extras. Unknown discs fall back to a TMDB search and a guess from title lengths; "play all" titles are skipped |
+| Identification | The disc's content hash is looked up on [TheDiscDB](https://thediscdb.com), which knows which title is the film, which are episodes (with season, number and name) and which are extras. Unknown discs fall back to a TMDB search and a guess from title lengths, which [AI naming](#ai-naming-optional-with-ollama) can check |
 | Names | `Movie (Year)/Movie (Year).mkv`, `Show (Year)/Season 01/Show S01E01 - Name.mkv`, extras in `extras/`, `deleted scenes/`, `trailers/` … |
 | Box art | The scan of your exact release from TheDiscDB (fetched from its public data on GitHub), else the TMDB poster, else the poster from the film's or show's Wikipedia page. **Find art** can search Google Images in your browser: copy a cover there and choose *Paste copied image*, or drag it onto the box art. **Load image…** uses a file. Saved as `poster.jpg` where Jellyfin looks and embedded in each MKV as its cover |
 | Tags | Segment title and Matroska tags (show, season, episode, TMDB id) with `mkvpropedit`; optional `.nfo` files for Jellyfin/Kodi |
@@ -75,6 +75,45 @@ reads agree, it stays *Suspicious*. Every message from MakeMKV is saved next to 
 Video DVDs and Blu-rays use strong error correction, so a read is either exact or fails
 outright. There is no AccurateRip for video: **Verified OK** means no read or hash errors,
 the length matches the disc, and (with *Decode check*) every frame decodes.
+
+### Discs no database knows
+
+Verity then searches TMDB (with a free TMDB API key, which it asks for the first time) and
+guesses from the titles' lengths:
+
+- **Films:** the longest title is the film.
+- **Series:** the biggest group of titles of about the same length are episodes, in disc
+  order. That works for 11-minute cartoons, 25-minute parts and hour-long dramas alike. A
+  title about twice that length is a double episode (S01E03-E04).
+- **Numbering** carries on from the episodes of that season already in your library, so
+  disc 2 starts where disc 1 stopped.
+- **Everything else** is ripped as an extra, so nothing on the disc is left out. "Play all"
+  titles and copies of another title are skipped.
+
+You can change any title's role, season, episode number or name before ripping.
+
+### AI naming (optional, with Ollama)
+
+Length alone can't tell a 25-minute documentary from a 25-minute episode, or which of
+four same-length parts is which. With **Options → AI naming** on, Verity rips a disc no
+database knows, and then, before the files get their names, a model on your own computer
+or network ([Ollama](https://ollama.com)) checks each title:
+
+1. **Frames:** two contact sheets of frames from each title (the opening minutes, where
+   title cards and episode captions are, and the rest through the end credits), plus some
+   dialogue if its subtitles are text.
+2. **Description:** a picture model says what each title is: an episode or an extra, the
+   kind of extra, and any story or part title it reads on screen.
+3. **Matching:** a matching step compares that, the lengths and the disc order with TMDB's
+   episode list for the season (names, plot summaries, running times).
+4. **Naming:** confident answers name the files. Extras go into Jellyfin's folders
+   (`behind the scenes`, `interviews`, `trailers`…). Unsure answers leave the guess in
+   place, and the rip log says what the AI thought and why.
+
+You need a picture model: `ollama pull qwen2.5vl:7b`, or `gemma3:4b` on a smaller graphics
+card. **Test** in Options shows what Verity will use. Titles that TheDiscDB or you named are
+never changed, and naming doesn't affect checksums or verification. In the container, turn
+it on in the Queue tab and set `VERITY_AI_URL` (see `compose.yaml`).
 
 ### Titles, tracks and previews
 

@@ -344,8 +344,9 @@ class VideoTab(QWidget):
             return
         self.ident = self.candidates[i]
         if self.ident.source == "TMDB" and self.ident.is_series:
-            from .video.workflow import replan
+            from .video.workflow import next_episode, replan
             errs = []
+            self.f_first.setValue(next_episode(self.cfg, self.ident))   # carry on from the library
             replan(self.cfg, self.ident, self.titles, self.f_first.value(), errs)
             for e in errs:
                 self.say(e)
@@ -915,7 +916,7 @@ class VideoTab(QWidget):
             self.say(f"TMDB: {len(res)} result(s) for '{q}'.")
             from .video.identify import guess_plans
             for c in res:
-                c.plans = guess_plans(self.titles, c.is_series, c.season)
+                c.plans = guess_plans(self.titles, c.is_series, c.season, 1, self.cfg.video_rip_extras)
             manual = [c for c in self.candidates if c.source != "TMDB"]
             self.candidates = manual[:-1] + res + manual[-1:]
             self.match_combo.blockSignals(True)

@@ -50,6 +50,11 @@ class TitleResult:
     recovered: list[str] = field(default_factory=list)   # read errors a matching re-rip cleared
     report: RipReport | None = None
     seconds: float = 0.0
+    # between ripping and placing (AI naming looks at the file in between)
+    _ripped: str = ""
+    _streams: dict = field(default_factory=dict)
+    _matched: bool = False
+    _t0: float = 0.0
 
     @property
     def message(self) -> str:
@@ -64,10 +69,12 @@ class VideoRipResult:
     checksum_path: str = ""
     art_files: list[str] = field(default_factory=list)
     cancelled: bool = False
+    ai_notes: list[str] = field(default_factory=list)
 
     @property
     def all_ok(self) -> bool:
-        return bool(self.titles) and all(t.status == "ok" for t in self.titles)
+        done = [t for t in self.titles if t.status != "skipped"]
+        return bool(done) and all(t.status == "ok" for t in done)
 
 
 def probe(path: str) -> tuple[float, dict]:
@@ -220,19 +227,33 @@ class VideoRipper:
                 work, "cover.png" if "png" in self.ident.cover_mime else "cover.jpg")
             with open(self.cover_path, "wb") as fh:
                 fh.write(self.ident.cover)
+        # AI naming looks at the ripped files before they get their names, so place later
+        ai = self.cfg.ai_naming and any(p.source == "guess" for _, p in self.chosen())
         try:
             for title, plan in self.chosen():
                 tr = TitleResult(title, plan)
                 res.titles.append(tr)
                 self.emit("title_start", index=title.index)
                 try:
-                    self._rip_one(tr, work)
+                    self._rip_one(tr, work, place=not ai)
                 except Cancelled:
                     tr.status = "cancelled"
                     res.cancelled = True
                     self.emit("title_done", result=tr)
                     break
-                self.emit("title_done", result=tr)
+                if not ai:
+                    self.emit("title_done", result=tr)
+            if ai and not res.cancelled:
+                res.ai_notes = self._ai_naming(res)
+            if ai:
+                for tr in res.titles:
+                    if tr.status != "cancelled" and getattr(tr, "_ripped", ""):
+                        try:
+                            self._place(tr)
+                        except Cancelled:
+                            tr.status = "cancelled"
+                            res.cancelled = True
+                    self.emit("title_done", result=tr)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         self._share(res)
@@ -246,7 +267,7 @@ class VideoRipper:
                 self._write_log(res, started)
         return res
 
-    def _rip_one(self, tr: TitleResult, work: str) -> None:
+    def _rip_one(self, tr: TitleResult, work: str, place: bool = True) -> None:
         t0 = time.monotonic()
         title = tr.title
 
@@ -284,10 +305,26 @@ class VideoRipper:
                               self._cancel)
             if errs:
                 tr.problems.append(f"decode check: {len(errs)} error(s), first: {errs[0]}")
+        tr._ripped, tr._streams, tr._matched, tr._t0 = report.path, streams, matched, t0
+        if place:
+            self._place(tr)
+
+    def _place(self, tr: TitleResult) -> None:
+        """Move a ripped title into the library under its name, tag, hash and check it."""
+        title, report, streams, matched = tr.title, tr.report, tr._streams, tr._matched
+        tr.plan = self.ident.plans.get(title.index, tr.plan)      # AI naming may have changed it
+        if tr.plan.kind == "skip":
+            tr.status = "skipped"
+            tr.seconds = time.monotonic() - tr._t0
+            return
+
+        def prog(phase):
+            return lambda f: self.emit("progress", index=title.index, phase=phase, fraction=f)
+
         dest = unique_path(os.path.join(self.out_dir, relative_path(self.ident, tr.plan,
                                                                      title.index)))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.move(report.path, dest)
+        shutil.move(tr._ripped, dest)
         tr.path = dest
         err = tag_mkv(dest, self.ident, tr.plan,
                       {"VERITY_SOURCE": f"{self.disc.kind_name} {title.source_file}".strip()},
@@ -306,7 +343,29 @@ class VideoRipper:
         tr.status = "suspicious" if serious else "ok"
         if self.db:
             self._check_database(tr, title, dest, prog)
-        tr.seconds = time.monotonic() - t0
+        tr.seconds = time.monotonic() - tr._t0
+
+    def _ai_naming(self, res) -> list[str]:
+        """Ask the local AI which ripped title is which; changes self.ident.plans."""
+        from . import ai
+        episodes = {}
+        if self.ident.is_series and self.ident.tmdb_id and self.cfg.tmdb_api_key:
+            try:
+                from .identify import tmdb_season
+                episodes = tmdb_season(self.ident.tmdb_id, self.ident.season or 1,
+                                       self.cfg.tmdb_api_key)
+            except Exception:
+                episodes = {}
+        items = [(tr.title, self.ident.plans.get(tr.title.index, tr.plan), tr._ripped)
+                 for tr in res.titles if getattr(tr, "_ripped", "")]
+        first = items[0][0].index if items else 0
+        try:
+            return ai.name_titles(
+                self.cfg, self.ident, items, episodes,
+                lambda text, f: self.emit("progress", index=first, phase=text, fraction=f),
+                self._cancel.is_set)
+        except Exception as exc:                     # never lose a rip over the AI step
+            return [f"AI naming failed: {exc}"]
 
     def _check_database(self, tr: TitleResult, title: VideoTitle, path: str, prog) -> None:
         """Compare the finished file's stream checksums with other people's rips.  A match
@@ -458,6 +517,9 @@ class VideoRipper:
             ("Verity database", self.db_note if self.db else "not set up"),
         ]
         L += [f"{k:<28}: {v}" for k, v in rows if v] + ["", ""]
+        if res.ai_notes:
+            L += ["AI naming (local model; checksums aren't affected)", ""]
+            L += [f"     {n}" for n in res.ai_notes] + ["", ""]
         for t in res.titles:
             r = t.report or RipReport()
             L.append(f"Title {t.title.index}  ({t.title.source_file}"

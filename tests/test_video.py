@@ -370,10 +370,46 @@ def test_guess_plans():
     plans = vi.guess_plans(t, is_series=True, season=2, first_episode=5)
     assert [plans[i].describe() for i in (1, 2, 3)] == ["S02E05 Episode 5", "S02E06 Episode 6",
                                                          "S02E07 Episode 7"]
-    assert plans[4].kind == "skip" and plans[5].kind == "skip"
+    assert plans[4].kind == "skip"                                 # "play all"
+    assert plans[5].kind == "extra" and plans[5].name == "Extra 1"  # kept, not dropped
+    assert vi.guess_plans(t, True, 2, 5, extras=False)[5].kind == "skip"
     movie = vi.guess_plans([vd.VideoTitle(1, 6000), vd.VideoTitle(2, 7000), vd.VideoTitle(3, 300)],
                            is_series=False)
-    assert movie[2].kind == "main" and movie[1].kind == "skip"
+    assert movie[2].kind == "main" and movie[1].kind == "extra" and movie[3].kind == "extra"
+
+
+def test_guess_plans_doctor_who_style_disc():
+    """Four 25-minute parts, a 50-minute double episode, a copy of part 1, a 25-minute
+    documentary (looks like an episode: the AI step sorts that out) and short extras."""
+    T = vd.VideoTitle
+    t = [T(1, 1490, 1_000_000_000), T(2, 1475, 990_000_000), T(3, 1502, 1_010_000_000),
+         T(4, 1488, 1_000_500_000), T(5, 2990, 2_000_000_000), T(6, 1490, 1_000_000_000),
+         T(7, 420, 200_000_000), T(8, 95 * 60 + 1, 3_000_000_000)]
+    p = vi.guess_plans(t, is_series=True, season=1, first_episode=9)
+    assert [p[i].describe() for i in (1, 2, 3, 4, 5)] == [
+        "S01E09 Episode 9", "S01E10 Episode 10", "S01E11 Episode 11", "S01E12 Episode 12",
+        "S01E13-E14 Episodes 13-14"]
+    assert p[6].kind == "skip"                                       # the same as title 1
+    assert p[7].kind == "extra" and p[8].kind == "extra"
+    # short-form shows: 11-minute episodes are found too
+    cartoons = [T(i, 660 + i * 5) for i in range(1, 7)]
+    assert all(v.kind == "episode" for v in vi.guess_plans(cartoons, True).values())
+
+
+def test_next_episode_carries_on_from_the_library(tmp_path):
+    from verity.config import Config
+    from verity.video.workflow import next_episode
+    shows = tmp_path / "TV Shows"
+    sdir = shows / "Doctor Who (1963) {tvdb-761481}" / "Season 01"
+    sdir.mkdir(parents=True)
+    for n in ("Doctor Who S01E01 - An Unearthly Child.mkv", "Doctor Who S01E07-E08 - Two.mkv",
+              "Doctor Who S01E05.nfo"):
+        (sdir / n).write_text("")
+    cfg = Config(video_shows_dir=str(shows))
+    who = vi.Identity(title="Doctor Who", year=1963, is_series=True, season=1)
+    assert next_episode(cfg, who) == 9
+    assert next_episode(cfg, vi.Identity(title="Doctor Who", year=1963, is_series=True,
+                                         season=2)) == 1
 
 
 # ---------------------------------------------------------------- naming

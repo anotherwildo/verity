@@ -206,7 +206,8 @@ class Service:
     # ---------------------------------------------------------------- settings the app can change
     def settings(self) -> dict:
         cfg = self.load_cfg()
-        return {"auto_cd": cfg.server_auto_cd, "auto_video": cfg.server_auto_video}
+        return {"auto_cd": cfg.server_auto_cd, "auto_video": cfg.server_auto_video,
+                "ai_naming": cfg.ai_naming}
 
     def update_settings(self, changes: dict) -> dict:
         """Change auto-ripping while the service runs; kept in the config file."""
@@ -217,6 +218,8 @@ class Service:
                 if value not in AUTO_CHOICES:
                     raise ValueError(f"{key} must be one of {', '.join(AUTO_CHOICES)}")
                 setattr(cfg, attr, value)
+        if "ai_naming" in changes:
+            cfg.ai_naming = bool(changes["ai_naming"])
         self.save_cfg(cfg)
         return self.settings()
 
