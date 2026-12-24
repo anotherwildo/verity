@@ -26,6 +26,7 @@ STATUS_COLORS = {"ok": "#2e9e4f", "suspicious": "#d08a00", "failed": "#c0392b", 
 
 
 DONATE_URL = "https://www.paypal.com/qrcodes/p2pqrc/K5AKVLJ6QAYEN"
+GUIDE_URL = "https://github.com/anotherwildo/verity/blob/main/docs/USER_GUIDE.md"
 AUTO_RIP = [("off", "Off"), ("matched", "When the disc is recognised"), ("always", "Always")]
 
 
@@ -595,6 +596,10 @@ class MainWindow(QMainWindow):
 
         about = QAction("About Verity", self); about.triggered.connect(self.about)
         help_menu = self.menuBar().addMenu("&Help")
+        guide = QAction(QIcon.fromTheme("help-contents"), "User guide", self)
+        guide.setShortcut("F1")
+        guide.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(GUIDE_URL)))
+        help_menu.addAction(guide)
         help_menu.addAction(about)
         add_tutor_action(help_menu, self, "Verity", "verity", "verity-ripper")
         add_support_actions(help_menu, self, "Verity")

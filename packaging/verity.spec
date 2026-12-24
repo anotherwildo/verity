@@ -67,7 +67,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/io.github.verity.Veri
 
 %files -f %{pyproject_files}
 %license LICENSE
-%doc README.md
+%doc README.md docs/USER_GUIDE.md
 %{_bindir}/verity
 %{_datadir}/applications/io.github.verity.Verity.desktop
 %{_userunitdir}/verity.service
