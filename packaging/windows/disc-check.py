@@ -38,6 +38,20 @@ def make_image(folder: str) -> str:
     return cue
 
 
+def usable(cue: str) -> str:
+    """The way of writing the image's path that this build of libcdio can open."""
+    import subprocess
+    exe, folder = vt.paranoia_binary(), os.path.dirname(cue)
+    for path in (cue, cue.replace("\\", "/"), cue[:-3] + "bin", cue.replace("\\", "/")[:-3] + "bin", "disc.cue", "disc.bin"):
+        p = subprocess.run([exe, "-v", "-d", path, "-Q"], capture_output=True, text=True, cwd=folder)
+        ok = "TOTAL" in p.stderr + p.stdout
+        print(path, "opens" if ok else "doesn't open: " + " / ".join((p.stderr + p.stdout).split("\n")[-9:]))
+        if ok:
+            os.chdir(folder)
+            return path
+    raise SystemExit("cd-paranoia can't open the image")
+
+
 def rip(device: str, toc: vt.TOC, offset: int, folder: str) -> None:
     accuraterip.fetch = lambda _toc: None         # a made-up disc: nobody has ripped it
     cfg = Config(output_dir=os.path.join(folder, "音楽"), output_format="both")
@@ -66,6 +80,7 @@ def main() -> None:
         os.makedirs(folder, exist_ok=True)
         cue = make_image(folder)
         print("reader:", vt.paranoia_binary())
+        cue = usable(cue)
         toc = vt.read_toc(cue)
         print([(t.number, t.start, t.length) for t in toc.tracks], toc.leadout)
         assert [t.start for t in toc.tracks] == STARTS and toc.leadout == LEADOUT
