@@ -2,6 +2,9 @@
 
 ![Verity ripping an album](docs/screenshot.png)
 
+**New to Verity?** Start with the [user guide](docs/USER_GUIDE.md): installing, your first
+CD and DVD rips, what the results mean, and what to do when something goes wrong.
+
 Verity rips audio CDs the way Exact Audio Copy does on Windows: every track is read
 with error correction, read again to prove the result is repeatable, checked against
 the AccurateRip database, tagged from MusicBrainz and saved as FLAC and/or WAV with a
@@ -599,4 +602,4 @@ way it does for the other apps.
 ## Support
 
 Verity is free. If it's useful to you, you can support its development through
-**Help → Support Verity…** or [PayPal](https://www.paypal.com/qrcodes/p2pqrc/K5AKVLJ6QAYEN).
+**Help → Support Wildo's World…** or [PayPal](https://www.paypal.com/qrcodes/p2pqrc/K5AKVLJ6QAYEN).
