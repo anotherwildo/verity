@@ -1,4 +1,4 @@
-# Verity — secure CD, DVD and Blu-ray ripping for Linux and macOS
+# Verity — secure CD, DVD and Blu-ray ripping for Linux, macOS and Windows
 
 ![Verity ripping an album](docs/screenshot.png)
 
@@ -552,6 +552,37 @@ Mac specifics:
 
 Building it yourself: `packaging/macos/build-dmg.sh` on a Mac makes `dist/Verity.app` and
 the DMG.
+
+## Windows
+
+For Windows 10 or 11, run `Verity-…-Windows-Setup.exe` from the
+[latest release](https://github.com/anotherwildo/verity/releases/latest) that has one. Until
+it's signed, Windows warns you: click **More info**, then **Run anyway**.
+
+Audio CDs work right away: `cd-paranoia` and FLAC come with it. For the rest, Verity says
+what's missing when it starts, and you can paste this into Terminal:
+
+```
+winget install Gyan.FFmpeg
+winget install MoritzBunkus.MKVToolNix
+winget install VideoLAN.VLC
+```
+
+(FFmpeg is for vinyl and tape, DVD audio and previews; MKVToolNix for the Tracks tab; VLC
+for watching previews.) For DVDs and Blu-rays, also install
+[MakeMKV](https://www.makemkv.com/download/).
+
+What's different from Linux:
+
+- Pre-gaps aren't scanned, because cdrdao has no version for Windows. The tracks themselves
+  are the same; the cue sheet just doesn't mark where the gaps are.
+- Drives go by their letter (`D:`), and the terminal command is
+  `"C:\Program Files\Verity\verity-cli.exe"`.
+- While MakeMKV rips for Verity, its "default selection" setting is changed to "everything",
+  and changed back afterwards.
+- Settings are in `%APPDATA%\verity`.
+- Reading CDs is tested on GitHub's Windows machines with a CD image, and disc detection with
+  a virtual drive; it still needs checking with a real drive. Reports are welcome.
 
 ## Publishing a release
 

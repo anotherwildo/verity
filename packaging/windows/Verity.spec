@@ -26,7 +26,7 @@ a = Analysis(
     excludes=["tkinter", "PIL", "pytest"],
 )
 pyz = PYZ(a.pure)
-utf8 = [("X utf8_mode=1", None, "OPTION")]     # the tools Verity runs all talk UTF-8
+utf8 = [("X utf8=1", None, "OPTION")]     # the tools Verity runs all talk UTF-8
 
 
 def exe(name, console):
