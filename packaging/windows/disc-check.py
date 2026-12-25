@@ -97,6 +97,12 @@ def main() -> None:
         assert kind == sys.argv[3] and platform.mount_point(device) == device + "\\"
         from verity.video.disc import detect_kind
         assert detect_kind(platform.mount_point(device)) == sys.argv[3]
+        # there's no audio on it, but cd-paranoia has to get as far as finding that out
+        import subprocess
+        p = subprocess.run([vt.paranoia_binary(), "-v", "-d", device, "-Q"], capture_output=True, text=True)
+        text = p.stdout + p.stderr
+        print("cd-paranoia on the drive:", text.strip())
+        assert "Unable to open cdrom drive" not in text
     else:
         assert kind == "audio"
         toc = vt.read_toc(device)
