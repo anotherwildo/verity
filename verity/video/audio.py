@@ -473,7 +473,7 @@ class AudioRipper:
                 for t in res.tracks:
                     if t.path:
                         fh.write(f"#EXTINF:{int(t.seconds)},{a.album_artist} - {t.title}\n")
-                        fh.write(os.path.relpath(t.path, res.album_dir) + "\n")
+                        fh.write(os.path.relpath(t.path, res.album_dir).replace(os.sep, "/") + "\n")
         if not self.cfg.write_log:
             return
         st = res.stream

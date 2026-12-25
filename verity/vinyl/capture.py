@@ -122,8 +122,35 @@ def parse_avfoundation(text: str) -> list[Source]:
     return sorted(out, key=lambda s: (not s.usb, s.description.lower()))
 
 
+def parse_dshow(text: str) -> list[Source]:
+    """Audio inputs from `ffmpeg -f dshow -list_devices true -i dummy` (Windows)."""
+    out, old_audio = [], False
+    for line in text.splitlines():
+        if "DirectShow audio devices" in line:              # FFmpeg before 5
+            old_audio = True
+        m = re.search(r'\]\s*"(.+)"\s*(\(([a-z, ]+)\))?\s*$', line)
+        if not m or "Alternative name" in line:
+            continue
+        if (m.group(3) and "audio" in m.group(3)) or (not m.group(3) and old_audio):
+            name = m.group(1)
+            usb = any(w in name.lower() for w in ("usb", "turntable", "codec"))
+            out.append(Source(f"dshow:{name}", name, [], 0, usb))
+    return sorted(out, key=lambda s: (not s.usb, s.description.lower()))
+
+
 def list_sources(run=subprocess.run) -> list[Source]:
     from .. import platform as plat
+    if plat.IS_WIN:
+        ff = plat.which("ffmpeg")
+        if not ff:
+            raise CaptureError(f"FFmpeg isn't installed ({plat.install_hint('ffmpeg')}); Verity "
+                               "records through it on Windows.")
+        try:
+            p = run([ff, "-hide_banner", "-f", "dshow", "-list_devices", "true", "-i", "dummy"],
+                    capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+            return parse_dshow(p.stderr + p.stdout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CaptureError(f"Couldn't list audio inputs: {exc}")
     if plat.IS_MAC:
         ff = plat.which("ffmpeg")
         if not ff:
@@ -169,6 +196,12 @@ class Recorder:
             self.command = [which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error",
                             "-f", "avfoundation", "-i", f":{source[4:]}", "-ac", str(channels),
                             "-ar", str(rate), "-f", "s32le", "-acodec", "pcm_s32le", "-"]
+        elif source.startswith("dshow:"):      # Windows: DirectShow through FFmpeg
+            from ..platform import which
+            self.command = [which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error",
+                            "-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M",
+                            "-i", f"audio={source[6:]}", "-ac", str(channels),
+                            "-ar", str(rate), "-f", "s32le", "-acodec", "pcm_s32le", "-"]
         else:
             self.command = ["pw-record", "--target", source, "--rate", str(rate),
                             "--channels", str(channels), "--format", "s32", "-"]
@@ -191,6 +224,8 @@ class Recorder:
         if self._proc:
             return
         if not shutil.which(self.command[0]) and not os.path.exists(self.command[0]):
+            if self.source.startswith(("avf:", "dshow:")):
+                raise CaptureError("FFmpeg isn't installed.")
             raise CaptureError("PipeWire's pw-record isn't installed (sudo dnf install pipewire-utils).")
         self._proc = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self._thread = threading.Thread(target=self._pump, daemon=True)
@@ -277,7 +312,7 @@ class Recorder:
                 err = proc.stderr.read().decode("utf-8", "replace").strip()
             except Exception:
                 err = ""
-            if proc.wait() not in (0, -15) and err:
+            if proc.wait() not in (0, -15) and err and self._proc is proc:
                 self.error = err.splitlines()[-1]
 
     def _feed(self, data: bytes):

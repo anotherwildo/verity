@@ -195,7 +195,7 @@ def test_cli_queue(svc, capsys):
         api.shutdown()
 
 
-def test_video_pipeline_needs_review_then_rips(tmp_path, monkeypatch):
+def test_video_pipeline_needs_review_then_rips(tmp_path, monkeypatch, as_tool):
     from test_video import FAKE_MAKEMKV, _bd, HAVE_FFMPEG
     if not HAVE_FFMPEG:
         pytest.skip("ffmpeg missing")
@@ -205,6 +205,7 @@ def test_video_pipeline_needs_review_then_rips(tmp_path, monkeypatch):
     from verity.video import workflow
     from verity.video.identify import Identity, TitlePlan
     exe = tmp_path / "makemkvcon"; exe.write_text(FAKE_MAKEMKV); exe.chmod(0o755)
+    exe = as_tool(exe)
     conf = tmp_path / "fake.json"
     conf.write_text(json.dumps({"titles": [
         {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3}],
@@ -259,7 +260,7 @@ def test_serialize_round_trips():
     assert sz.album_from_dict(sz.album_to_dict(a)).tracks[0].title == "x"
 
 
-def test_video_review_names_from_the_app(tmp_path, monkeypatch):
+def test_video_review_names_from_the_app(tmp_path, monkeypatch, as_tool):
     """An unknown disc is held with its titles; names sent back are used for the rip."""
     from test_video import FAKE_MAKEMKV, _bd, HAVE_FFMPEG
     if not HAVE_FFMPEG:
@@ -270,6 +271,7 @@ def test_video_review_names_from_the_app(tmp_path, monkeypatch):
     from verity.video import workflow
     from verity.video.identify import Identity, TitlePlan
     exe = tmp_path / "makemkvcon"; exe.write_text(FAKE_MAKEMKV); exe.chmod(0o755)
+    exe = as_tool(exe)
     conf = tmp_path / "fake.json"
     conf.write_text(json.dumps({"titles": [
         {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3},
@@ -303,7 +305,7 @@ def test_video_review_names_from_the_app(tmp_path, monkeypatch):
         job = store.get(j.id)
         assert job.state == "done", (job.error, store.events(j.id)[-5:])
         files = [t["file"] for t in job.result["tracks"] if t["file"]]
-        assert len(files) == 1 and files[0].endswith("Test Show (2008)/Season 01/Test Show S01E01 - Pilot.mkv"), files
+        assert len(files) == 1 and files[0].replace(os.sep, "/").endswith("Test Show (2008)/Season 01/Test Show S01E01 - Pilot.mkv"), files
     finally:
         s.stop(); store.close()
 
@@ -451,7 +453,7 @@ def test_serial_mode_takes_turns(svc, tmp_path):
     assert any("Waiting for another rip" in e["text"] for j in (a, b) for e in s.store.events(j.id))
 
 
-def test_series_go_to_the_shows_library_and_existing_folders(tmp_path, monkeypatch):
+def test_series_go_to_the_shows_library_and_existing_folders(tmp_path, monkeypatch, as_tool):
     from test_video import FAKE_MAKEMKV, _bd, HAVE_FFMPEG
     if not HAVE_FFMPEG:
         pytest.skip("ffmpeg missing")
@@ -472,6 +474,7 @@ def test_series_go_to_the_shows_library_and_existing_folders(tmp_path, monkeypat
     assert naming.library_dir(cfg, Identity("X", is_series=True)) == str(shows)
     assert naming.library_dir(cfg, Identity("X")) == str(movies)
     exe = tmp_path / "makemkvcon"; exe.write_text(FAKE_MAKEMKV); exe.chmod(0o755)
+    exe = as_tool(exe)
     conf = tmp_path / "fake.json"
     conf.write_text(json.dumps({"titles": [
         {"index": 0, "source": "00763.mpls", "segments": "262", "disc_seconds": 3, "file_seconds": 3}],

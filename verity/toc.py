@@ -177,6 +177,9 @@ def list_drives() -> list[Drive]:
     from . import platform as plat
     if plat.IS_MAC:
         return [Drive(f"drive:{i}", v, m, r) for i, v, m, r in plat.mac_drives()]
+    if plat.IS_WIN:
+        from . import windows
+        return [Drive(*d) for d in windows.drives()]
     drives = []
     for dev in sorted(glob.glob("/dev/sr[0-9]*")):
         name = os.path.basename(dev)
@@ -225,10 +228,31 @@ class TOCError(RuntimeError):
     pass
 
 
+def read_windows_toc(device: str) -> TOC:
+    """Windows gives the whole TOC, with the data tracks, flags, ISRCs and MCN."""
+    from . import windows
+    try:
+        entries, leadout = windows.read_toc(device)
+    except (OSError, ValueError) as exc:
+        raise TOCError(f"No audio CD found in drive: {exc}")
+    tracks = [Track(n, start, length, not ctl & 4, bool(ctl & 1) and not ctl & 4, bool(ctl & 2))
+              for n, start, length, ctl in entries]
+    if not any(t.audio for t in tracks):
+        raise TOCError("No audio CD found in drive: this disc only has data")
+    mcn, isrc = windows.read_codes(device, [t.number for t in tracks if t.audio])
+    for t in tracks:
+        t.isrc = isrc.get(t.number, "")
+    toc = TOC(tracks, leadout, mcn, device)
+    toc.extra["toc_source"] = "Windows"
+    return toc
+
+
 def read_toc(device: str) -> TOC:
     """Read the TOC, combining libdiscid (full TOC, ISRC, MCN) and cdparanoia
     (which tracks are audio, pre-emphasis flags)."""
-    from .platform import install_hint
+    from .platform import IS_WIN, install_hint
+    if IS_WIN and re.fullmatch(r"[A-Za-z]:", device):
+        return read_windows_toc(device)
     binary = paranoia_binary()
     if not binary:
         raise TOCError(f"cdparanoia is not installed ({install_hint('cdparanoia')})")
@@ -339,7 +363,9 @@ def parse_cdrdao_toc(text: str) -> tuple[list[GapInfo], str]:
 
 
 def cdrdao_binary() -> str | None:
-    from .platform import which
+    from .platform import IS_WIN, which
+    if IS_WIN:
+        return None                    # its Windows version is long gone
     return which("cdrdao")
 
 
@@ -362,7 +388,7 @@ class GapDetector:
         binary = cdrdao_binary()
         if not binary:
             from .platform import install_hint
-            raise TOCError(f"cdrdao is not installed ({install_hint('cdrdao')})")
+            raise TOCError(f"Gap detection needs cdrdao ({install_hint('cdrdao')})")
         with tempfile.TemporaryDirectory(prefix="verity-gaps-") as tmp:
             toc_file = os.path.join(tmp, "disc.toc")
             from . import platform as plat
@@ -415,7 +441,7 @@ def apply_gaps(toc: TOC, cdrdao_text: str) -> TOC:
 
 def eject(device: str) -> None:
     from . import platform as plat
-    if plat.IS_MAC:
+    if plat.IS_MAC or plat.IS_WIN:
         plat.eject(device)
         return
     if shutil.which("eject"):

@@ -74,6 +74,11 @@ def makemkv_binary() -> str | None:
 
 def license_status() -> str:
     """'' if a key looks configured, otherwise a hint for the user."""
+    from ..platform import IS_WIN
+    if IS_WIN:
+        from ..windows import makemkv_setting
+        if makemkv_setting("app_Key"):
+            return ""
     conf = os.path.expanduser("~/.MakeMKV/settings.conf")
     try:
         with open(conf, encoding="utf-8", errors="replace") as fh:
@@ -202,14 +207,14 @@ class MakeMKV:
         if not disc.device:
             return f"file:{disc.root}"
         from .. import platform as plat
-        if plat.IS_MAC:
+        if plat.IS_MAC or plat.IS_WIN:
             n = self.disc_index(disc.device)
             if n is not None:
                 return f"disc:{n}"
         return f"dev:{disc.device}"
 
     def disc_index(self, device: str) -> int | None:
-        """MakeMKV's own number for the drive holding `device` (macOS: /dev/diskN)."""
+        """MakeMKV's own number for the drive holding `device` (/dev/diskN, or D: on Windows)."""
         lines = []
         try:
             p = subprocess.run([self.binary, "-r", "--cache=1", "info", "disc:9999"],
@@ -222,7 +227,14 @@ class MakeMKV:
     def _run(self, args, on_line: Callable[[str], None], cancel: threading.Event | None):
         cmd = [self.binary, "-r", "--progress=-same", "--noscan",
                f"--minlength={self.min_length}"] + args
-        env, home = select_all_env()
+        from ..platform import IS_WIN
+        if IS_WIN:                         # its settings are in the registry, not a folder
+            from ..windows import select_everything
+            with select_everything:
+                return self._run_with(cmd, None, None, on_line, cancel)
+        return self._run_with(cmd, *select_all_env(), on_line, cancel)
+
+    def _run_with(self, cmd, env, home, on_line, cancel):
         try:
             self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                           text=True, errors="replace", bufsize=1, env=env)

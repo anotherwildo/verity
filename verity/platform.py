@@ -1,9 +1,10 @@
-"""What differs between Linux and macOS: finding drives, what's in them, mounting,
+"""What differs between Linux, macOS and Windows: finding drives, what's in them, mounting,
 ejecting, and where the tools live.
 
 On Linux a drive is its block device (/dev/sr0).  On macOS a drive's disk device changes
 with every disc (/dev/disk4, /dev/disk5…), so a drive is named by its position in
-`drutil list`: "drive:1", and resolve() turns that into the current /dev/diskN.
+`drutil list`: "drive:1", and resolve() turns that into the current /dev/diskN.  On Windows
+a drive is its letter ("D:"); see windows.py.
 """
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ import subprocess
 import sys
 
 IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform == "win32"
 
 MAC_TOOL_DIRS = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"]
 MAKEMKV_APP = "/Applications/MakeMKV.app/Contents/MacOS"
 
 
 def bundled_bin() -> str:
-    """Tools shipped inside Verity.app (Contents/Resources/bin), if any."""
+    """Tools shipped inside Verity.app (Contents/Resources/bin) or the Windows app, if any."""
     base = getattr(sys, "_MEIPASS", "")
     for p in (os.path.join(base, "bin"), os.path.join(os.path.dirname(sys.executable), "..", "Resources", "bin")):
         if p and os.path.isdir(p):
@@ -30,7 +32,17 @@ def bundled_bin() -> str:
 
 
 def setup_path() -> None:
-    """An app started from the Finder gets a bare PATH; add Homebrew's and our own."""
+    """An app started from the Finder gets a bare PATH; add Homebrew's and our own.  On
+    Windows, add the tools that come with Verity and the places others install to."""
+    if IS_WIN:
+        from . import windows
+        windows.quiet_subprocesses()
+        have = os.environ.get("PATH", "").split(os.pathsep)
+        extra = [d for d in [bundled_bin()] + windows.tool_dirs()
+                 if d and os.path.isdir(d) and d not in have]
+        if extra:
+            os.environ["PATH"] = os.pathsep.join(extra + have)
+        return
     if not IS_MAC:
         return
     import glob
@@ -160,12 +172,17 @@ def unmount(device: str) -> None:
 
 
 def mount_point(device: str) -> str | None:
+    if IS_WIN:
+        from . import windows
+        return None if windows.volume_label(device) is None else windows.letter(device) + "\\"
     if not IS_MAC:
         return None
     return disk_info(resolve(device)).get("MountPoint") or None
 
 
 def mount(device: str) -> str | None:
+    if IS_WIN:                             # Windows does it by itself
+        return mount_point(device)
     dev = resolve(device)
     mp = disk_info(dev).get("MountPoint")
     if not mp:
@@ -175,6 +192,9 @@ def mount(device: str) -> str | None:
 
 
 def volume_label(device: str) -> str:
+    if IS_WIN:
+        from . import windows
+        return windows.volume_label(device) or ""
     try:
         return disk_info(resolve(device)).get("VolumeName") or ""
     except OSError:
@@ -182,6 +202,9 @@ def volume_label(device: str) -> str:
 
 
 def eject(device: str) -> None:
+    if IS_WIN:
+        from . import windows
+        return windows.eject(device)
     i = drive_index(device)
     if i is not None:
         subprocess.run(["drutil", "-drive", str(i), "eject"], capture_output=True, timeout=60)
@@ -226,7 +249,12 @@ def install_hint(tool: str) -> str:
              "flac": "sudo dnf install flac", "ffmpeg": "sudo dnf install ffmpeg",
              "mkvtoolnix": "sudo dnf install mkvtoolnix", "libdiscid": "sudo dnf install libdiscid",
              "makemkv": "install MakeMKV (makemkv.com)", "mpv": "sudo dnf install mpv"}
-    return (mac if IS_MAC else linux).get(tool, tool)
+    windows = {"cdparanoia": "reinstall Verity, which includes it", "flac": "reinstall Verity, which includes it",
+               "cdrdao": "there's no version for Windows", "ffmpeg": "winget install Gyan.FFmpeg",
+               "mkvtoolnix": "winget install MoritzBunkus.MKVToolNix",
+               "makemkv": "download MakeMKV from makemkv.com and run its installer",
+               "mpv": "winget install VideoLAN.VLC"}
+    return (mac if IS_MAC else windows if IS_WIN else linux).get(tool, tool)
 
 
 # what each tool is for, and the command that shows it's installed
@@ -242,10 +270,16 @@ def missing_tools() -> list[tuple[str, str, str]]:
     """(tool, what it's for, how to install) for each tool that isn't installed."""
     out = []
     for tool, purpose, cmds in TOOLS:
+        if tool == "cdrdao" and IS_WIN:
+            continue                       # nothing to install
         found = makemkv_binary() if tool == "makemkv" else which(*cmds)
         if not found:
             out.append((tool, purpose, install_hint(tool)))
     return out
+
+
+def winget_commands(missing) -> str:
+    return "\n".join(install_hint(t) for t, _, _ in missing if install_hint(t).startswith("winget "))
 
 
 def brew_command(missing) -> str:

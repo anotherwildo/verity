@@ -25,14 +25,14 @@ import urllib.request
 from pathlib import Path
 
 if "PyQt6" in sys.modules and "PySide6" not in sys.modules:
-    from PyQt6.QtCore import QSettings, Qt, QThread
+    from PyQt6.QtCore import QCoreApplication, QSettings, Qt, QThread
     from PyQt6.QtCore import pyqtSignal as Signal
     from PyQt6.QtGui import QAction
     from PyQt6.QtWidgets import (QAbstractButton, QComboBox, QDialog, QGroupBox,
                                  QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                  QPushButton, QTabWidget, QTextBrowser, QVBoxLayout)
 else:
-    from PySide6.QtCore import QSettings, Qt, QThread, Signal
+    from PySide6.QtCore import QCoreApplication, QSettings, Qt, QThread, Signal
     from PySide6.QtGui import QAction
     from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDialog, QGroupBox,
                                    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
@@ -304,7 +304,7 @@ def ui_map(window, budget: int = MAP_BUDGET) -> str:
     return out if len(out) <= budget else out[:budget].rsplit("\n", 1)[0] + "\n- …"
 
 
-SYSTEM = """You are the built-in tutor for {app}, a Linux app. You teach the user how to \
+SYSTEM = """You are the built-in tutor for {app}. You teach the user how to \
 use {app}: what its parts do and how to get things done, step by step.
 
 Rules:
@@ -526,8 +526,16 @@ class Tutor:
         if first is not None:
             menu.insertSeparator(first)
         menu.aboutToShow.connect(self.check)
+        if QCoreApplication.instance() is not None:
+            QCoreApplication.instance().aboutToQuit.connect(self.stop)
         self.check()
         return self.action
+
+    def stop(self):
+        """Let a check for Ollama finish: Qt crashes the app if it quits in the middle
+        of one (Windows takes about 2 seconds to say that Ollama isn't there)."""
+        if self._probe is not None:
+            self._probe.wait(5000)
 
     def check(self):
         if time.monotonic() - self._checked < 20 or (self._probe and self._probe.isRunning()):

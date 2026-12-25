@@ -113,7 +113,7 @@ def test_split_matches_source_and_accuraterip(tmp_path, monkeypatch, fmt):
     assert res.all_ok, [(t.status, t.message) for t in res.tracks]
     assert all(t.ar.status == "accurate" and t.file_verified for t in res.tracks)
     assert all(len(t.crcs) == 1 for t in res.tracks)  # no pointless second read
-    assert res.album_dir.endswith("Café Trio/1999 - Live at the Blue Room")
+    assert res.album_dir.replace(os.sep, "/").endswith("Café Trio/1999 - Live at the Blue Room")
     dec = subprocess.run(["flac", "-d", "-c", "--silent", "--force-raw-format", "--endian=little",
                           "--sign=signed", os.path.join(res.album_dir, "02 - Song 2.flac")],
                          capture_output=True).stdout

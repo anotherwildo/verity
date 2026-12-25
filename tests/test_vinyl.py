@@ -104,7 +104,7 @@ def test_export_verified_flac24(tmp_path):
     assert f.info.bits_per_sample == 24 and f.info.sample_rate == RATE
     assert f["TITLE"] == ["Four"] and f["SIDE"] == ["B"] and f["MEDIA"] == ["Vinyl"]
     assert f["TRACKNUMBER"] == ["4"] and f["POSITION"] == ["B1"]
-    assert res.tracks[0].files[0].endswith("Band/1975 - Test LP/01 - One.flac")
+    assert res.tracks[0].files[0].replace(os.sep, "/").endswith("Band/1975 - Test LP/01 - One.flac")
     # the cuts add up to the sides' music exactly, at the original resolution
     with wave.open(res.tracks[1].files[1]) as w:
         assert w.getsampwidth() == 3 and abs(w.getnframes() / RATE - (sides[0].tracks[1][1] - sides[0].tracks[1][0])) < 0.001
@@ -135,8 +135,7 @@ def test_sources_from_pw_dump():
 
 def test_recorder_writes_24bit_and_meters(tmp_path):
     fake = tmp_path / "pw-record"
-    fake.write_text(f"""#!{sys.executable}
-import sys, numpy as np, time
+    fake.write_text("""import sys, numpy as np, time
 rate = 48000
 t = np.arange(rate // 10) / rate
 for k in range(30):
@@ -147,8 +146,7 @@ for k in range(30):
     time.sleep(0.02)
 time.sleep(5)
 """)
-    fake.chmod(0o755)
-    rec = cap.Recorder("x", 48000, command=[str(fake)])
+    rec = cap.Recorder("x", 48000, command=[sys.executable, str(fake)])
     out = tmp_path / "side.wav"
     rec.record(str(out))
     time.sleep(0.4)
