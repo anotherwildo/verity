@@ -32,24 +32,11 @@ def make_image(folder: str) -> str:
         fh.write(audio())
     cue = os.path.join(folder, "disc.cue")
     with open(cue, "w", encoding="ascii") as fh:
-        fh.write('FILE "disc.bin" BINARY\n')
+        # the whole path: libcdio on Windows looks for a bare name in the current folder
+        fh.write(f'FILE "{os.path.abspath(folder)}{os.sep}disc.bin" BINARY\n')
         for i, s in enumerate(STARTS, 1):
             fh.write(f"  TRACK {i:02d} AUDIO\n    INDEX 01 {vt.msf_cue(s)}\n")
     return cue
-
-
-def usable(cue: str) -> str:
-    """The way of writing the image's path that this build of libcdio can open."""
-    import subprocess
-    exe, folder = vt.paranoia_binary(), os.path.dirname(cue)
-    for path in (cue, cue.replace("\\", "/"), cue[:-3] + "bin", cue.replace("\\", "/")[:-3] + "bin", "disc.cue", "disc.bin"):
-        p = subprocess.run([exe, "-v", "-d", path, "-Q"], capture_output=True, text=True, cwd=folder)
-        ok = "TOTAL" in p.stderr + p.stdout
-        print(path, "opens" if ok else "doesn't open: " + " / ".join((p.stderr + p.stdout).split("\n")[-9:]))
-        if ok:
-            os.chdir(folder)
-            return path
-    raise SystemExit("cd-paranoia can't open the image")
 
 
 def rip(device: str, toc: vt.TOC, offset: int, folder: str) -> None:
@@ -64,6 +51,7 @@ def rip(device: str, toc: vt.TOC, offset: int, folder: str) -> None:
         want = np.zeros((r.track.length * 588, 2), "<i2")
         got = disc[max(a, 0):a + len(want)]
         want[max(-a, 0):max(-a, 0) + len(got)] = got
+        assert r.copy_crc is not None, r.message
         same = r.copy_crc == ripper.crc32(want.tobytes())
         print(f"  track {r.track.number}: {r.status} ({r.message}), CRC {r.copy_crc:08X}, "
               f"{'the same audio' if same else 'DIFFERENT audio'}, {[os.path.basename(f) for f in r.files]}")
@@ -80,7 +68,6 @@ def main() -> None:
         os.makedirs(folder, exist_ok=True)
         cue = make_image(folder)
         print("reader:", vt.paranoia_binary())
-        cue = usable(cue)
         toc = vt.read_toc(cue)
         print([(t.number, t.start, t.length) for t in toc.tracks], toc.leadout)
         assert [t.start for t in toc.tracks] == STARTS and toc.leadout == LEADOUT
