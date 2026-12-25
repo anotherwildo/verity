@@ -32,11 +32,20 @@ def make_image(folder: str) -> str:
         fh.write(audio())
     cue = os.path.join(folder, "disc.cue")
     with open(cue, "w", encoding="ascii") as fh:
-        # the whole path: libcdio on Windows looks for a bare name in the current folder
-        fh.write(f'FILE "{os.path.abspath(folder)}{os.sep}disc.bin" BINARY\n')
+        fh.write('FILE "disc.bin" BINARY\n')
         for i, s in enumerate(STARTS, 1):
             fh.write(f"  TRACK {i:02d} AUDIO\n    INDEX 01 {vt.msf_cue(s)}\n")
     return cue
+
+
+class ImageReader(ripper.ParanoiaReader):
+    """libcdio on Windows looks for an image's .bin in the current folder, so put it there."""
+
+    def read(self, track, out_wav, progress, cancel):
+        here = os.path.join(os.path.dirname(out_wav), "disc.bin")
+        if not os.path.exists(here):
+            os.link(self.device[:-3] + "bin", here)
+        return super().read(track, out_wav, progress, cancel)
 
 
 def rip(device: str, toc: vt.TOC, offset: int, folder: str) -> None:
@@ -44,7 +53,8 @@ def rip(device: str, toc: vt.TOC, offset: int, folder: str) -> None:
     cfg = Config(output_dir=os.path.join(folder, "音楽"), output_format="both")
     album = AlbumMeta(album="Ænima / 東京", album_artist="Test: Ünïcode?",
                       tracks=[TrackMeta(f"Con {t.number}", "") for t in toc.audio_tracks])
-    res = ripper.Ripper(cfg, toc, album, vt.Drive(device, "Test"), offset).run()
+    reader = ImageReader(device, offset, cfg) if device.endswith(".cue") else None
+    res = ripper.Ripper(cfg, toc, album, vt.Drive(device, "Test"), offset, reader=reader).run()
     disc = np.frombuffer(audio(), "<i2").reshape(-1, 2)
     for r in res.tracks:
         a = r.track.start * 588 + offset
@@ -68,10 +78,11 @@ def main() -> None:
         os.makedirs(folder, exist_ok=True)
         cue = make_image(folder)
         print("reader:", vt.paranoia_binary())
+        os.chdir(folder)
         toc = vt.read_toc(cue)
         print([(t.number, t.start, t.length) for t in toc.tracks], toc.leadout)
         assert [t.start for t in toc.tracks] == STARTS and toc.leadout == LEADOUT
-        for offset in (0, 6, -667):
+        for offset in (0, 6, 103):          # an image has nothing before its first sector
             print(f"offset {offset:+d}")
             rip(cue, toc, offset, folder)
         return
