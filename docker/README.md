@@ -16,6 +16,21 @@ Works the same with Docker Engine on Fedora, Arch or anything else.
 Copy the lines it prints into `devices:` in `compose.yaml`. Every drive needs both its
 `/dev/srN` and its `/dev/sgN`.
 
+**USB drives you switch off or replug (hotplug):** use this instead of `devices:`. The
+container starts without a drive, finds drives as they're plugged in (within about 15
+seconds), and keeps working when a drive comes back under another number:
+
+```yaml
+    device_cgroup_rules: ["b 11:* rmw", "c 21:* rmw"]   # optical drives, SCSI generic only
+    environment:
+      VERITY_DRIVE_GID: "11"      # your drive group: getent group cdrom | cut -d: -f3
+    volumes:
+      - /dev:/dev
+```
+
+The container sees the device list, but can only open optical drives and their SCSI
+generic devices, nothing else.
+
 ## 2. Choose where rips go
 
 Edit the `volumes:` in `compose.yaml`:
@@ -79,10 +94,10 @@ docker compose exec verity verity queue follow 12
   `makemkv-oss-<version>.tar.gz` and `makemkv-bin-<version>.tar.gz` from the MakeMKV
   forum's Linux page in a browser, put them in `docker/makemkv/` and build again.
 
-* A USB drive plugged in after the container started isn't visible inside it. Add it to
-  `devices:` and `docker compose up -d`. (`privileged: true` instead of `devices:` lets the
-  container see every device, including new ones, but also gives it full access to the
-  host, so it's left out by default.)
+* With `devices:`, a USB drive plugged in after the container started isn't visible
+  inside it, and the container won't start while a listed drive is missing. Use the
+  hotplug setup in step 1 instead. (Avoid `privileged: true`: it gives the container full
+  access to the host.)
 * The vinyl and tape recorder needs the desktop's audio, so it stays in the app.
 * DVDs rip through MakeMKV in the container. (The image's FFmpeg reads Blu-rays but not
   DVD menus, so a build with `MAKEMKV=0` can't rip DVDs.)

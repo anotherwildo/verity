@@ -10,17 +10,20 @@ if [ "$(id -u)" = 0 ]; then
     getent group "$PGID" >/dev/null || groupadd -o -g "$PGID" verity
     getent passwd "$PUID" >/dev/null || useradd -o -u "$PUID" -g "$PGID" -d /config -M -s /sbin/nologin verity
     USER_NAME="$(getent passwd "$PUID" | cut -d: -f1)"
-    # join the groups that own the drives (cdrom on most systems)
+    # join the groups that own the drives (cdrom on most systems).  VERITY_DRIVE_GID names
+    # them too, so a drive plugged in after the container started can be opened (hotplug)
+    gids="$(echo "${VERITY_DRIVE_GID:-}" | tr ',' ' ')"
     for dev in /dev/sr* /dev/sg*; do
-        [ -e "$dev" ] || continue
-        gid="$(stat -c %g "$dev")"
+        [ -e "$dev" ] && gids="$gids $(stat -c %g "$dev")"
+    done
+    for gid in $(echo $gids | tr ' ' '\n' | sort -un); do
         [ "$gid" = 0 ] && continue
         name="$(getent group "$gid" | cut -d: -f1)"
         if [ -z "$name" ]; then
             name="drives$gid"
             groupadd -o -g "$gid" "$name"
         fi
-        usermod -aG "$name" "$USER_NAME"
+        usermod -aG "$name" "$USER_NAME" 2>/dev/null || true
     done
     mkdir -p /config
     chown "$PUID:$PGID" /config

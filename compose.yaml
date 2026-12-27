@@ -31,6 +31,11 @@ services:
       - /dev/sg0:/dev/sg0
       # - /dev/sr1:/dev/sr1
       # - /dev/sg1:/dev/sg1
+    # Hotplug instead (USB drives you switch off or replug): drop `devices:` above and use
+    # these. The container then starts without a drive and finds drives as they appear.
+    # VERITY_DRIVE_GID is your drive group's number: getent group cdrom | cut -d: -f3
+    # device_cgroup_rules: ["b 11:* rmw", "c 21:* rmw"]   # optical drives, SCSI generic
+    # (and under volumes:  - /dev:/dev   and under environment:  VERITY_DRIVE_GID: "11")
     volumes:
       - ./config:/config               # settings, queue, MakeMKV key/cache
       - /run/udev:/run/udev:ro         # lets Verity see what kind of disc is in a drive
